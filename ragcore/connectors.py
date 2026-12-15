@@ -177,6 +177,13 @@ class FileConnector(Connector):
                 break
             if p.is_symlink() or not p.is_file() or p.suffix.lower() not in self.EXT:
                 continue
+            # An image caption sidecar is metadata for its image, not a
+            # second document competing against the actual image evidence.
+            if p.name.endswith(".caption.txt"):
+                image_path = p.with_name(p.name[:-len(".caption.txt")])
+                if (image_path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+                        and image_path.is_file() and not image_path.is_symlink()):
+                    continue
             ref = str(p.relative_to(self.root))
             try:
                 p = self.resolve(ref)

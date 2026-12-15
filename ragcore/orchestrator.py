@@ -4,16 +4,60 @@ from .models import synthesize
 from .planner import select_mode, plan_source
 from .structured import direct_hits, trend
 
-def fuse(groups,limit):
-    found={}
+def fuse(groups, limit, *, diversify=False):
+    """RRF followed by bounded source and modality coverage for hybrid retrieval.
+
+    Only retrieved candidates are eligible. Within a source, reserve its highest
+    ranked candidate; then cover missing modalities before filling by global
+    rank. If the budget is too small, higher-ranked representatives win.
+    Preserve the global ordering of the selected evidence.
+    """
+    found = {}
     for group in groups:
-        for i,h in enumerate(group):
-            key=(h["source"],h["ref"],h["modality"])
+        seen = set()
+        for i, h in enumerate(group):
+            key = (h["source"], h["ref"], h["modality"])
+            if key in seen:
+                continue
+            seen.add(key)
             if key not in found:
-                found[key]=[0,dict(h)]
-            found[key][0]+=1/(60+i+1)
-    return [dict(h, fusion_score=score) for score,h in
-            sorted(found.values(),key=lambda v:(-v[0],v[1]["source"],v[1]["ref"]))[:limit]]
+                found[key] = [0.0, dict(h)]
+            found[key][0] += 1 / (60 + i + 1)
+    ranked = sorted(found, key=lambda k: (-found[k][0], k))
+    if not diversify:
+        selected = ranked[:limit]
+    else:
+        selected = []
+        selected_set = set()
+        sources_seen = set()
+        modalities_seen = set()
+
+        def add(key):
+            selected.append(key)
+            selected_set.add(key)
+            sources_seen.add(key[0])
+            modalities_seen.add(key[2])
+
+        # A source with results must not be crowded out solely because
+        # another source has more retrieval channels or matching chunks.
+        for key in ranked:
+            if len(selected) >= limit:
+                break
+            if key[0] not in sources_seen:
+                add(key)
+        # Preserve actual image/analytics evidence alongside text when available.
+        for key in ranked:
+            if len(selected) >= limit:
+                break
+            if key[2] not in modalities_seen:
+                add(key)
+        for key in ranked:
+            if len(selected) >= limit:
+                break
+            if key not in selected_set:
+                add(key)
+        selected = [key for key in ranked if key in selected_set]
+    return [dict(found[key][1], fusion_score=found[key][0]) for key in selected]
 
 def run_source(body, mode, source, index):
     groups, diagnostics, analytics, records = [], [], [], []
@@ -78,7 +122,7 @@ def respond(body, mode, results, sources):
         analytics.extend(result["analytics"])
         records.extend(result["records"])
         diagnostics.extend({"source":name,**d} for d in result["diagnostics"])
-    hits=fuse(groups,body.limit)
+    hits=fuse(groups, body.limit, diversify=(mode == "hybrid"))
     for i,h in enumerate(hits,1):
         h["id"]=f"E{i}"
     answer, generation, warning=synthesize(body.question,hits,sources)
