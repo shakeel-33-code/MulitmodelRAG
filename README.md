@@ -1,3 +1,72 @@
 # MultiModelRAG
 
-Independent, domain-neutral multimodal retrieval and analytics engine. Initial repository bootstrap; implementation and validation follow in the next commit.
+Independent domain-neutral multimodal retrieval, evidence synthesis and structured analytics. Version 0.2 is a production-oriented release candidate, not a certified production deployment.
+
+## Run locally
+
+Python 3.12+:
+
+```sh
+python -m venv .venv
+# Linux/macOS/WSL:
+source .venv/bin/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -r requirements-dev.txt
+python examples/bootstrap.py
+```
+
+Set the three environment variables printed by the bootstrap script (PowerShell: `$env:NAME = 'value'`; Bash: `export NAME='value'`). Then run:
+
+```sh
+python -m pytest -q
+uvicorn ragcore.app:app --host 127.0.0.1 --port 8000
+```
+
+Open http://127.0.0.1:8000 and enter the generated token. Try "Notebook", "returns", or use the analytics panel to count products.
+
+## Architecture
+
+Browser → authenticated API → source-scoped registry → parallel connectors → lexical ranking / optional embedding reranking → optional model synthesis → evidence inspector.
+
+- SQL: SQLite, PostgreSQL and MySQL using SQLAlchemy. Explicit table and column allowlists; bound search parameters; structured aggregates, never raw model-generated SQL.
+- Files: text, Markdown, PDF text, CSV, JSON, image metadata/caption sidecars; optional actual image inputs to a vision-capable model. No scanned-PDF OCR or semantic image index.
+- HTTP JSON: operator-approved HTTPS GET endpoint, optional environment-backed bearer token, bounded response. No arbitrary URL input or pagination yet.
+- Extensions: installed Python packages can register a Connector subclass in the entry-point group multimodelrag.connectors; opt in by name in configuration. Plugins are trusted code, not a sandbox.
+- Dynamic configuration: edit operator-owned JSON file atomically, then POST /admin/reload as admin. Sources and grants swap as a snapshot, old pools retire after outstanding leases. Single process only; coordinate reload across replicas.
+- Per-principal source grants, bounded retrieval concurrency, partial-result reporting, request IDs, no raw exception messages on retrieval failures.
+
+## Configuration
+
+Example JSON (environment variable names, not credentials):
+
+```json
+{
+  "users": {
+    "operator": {"token_env": "ADMIN_TOKEN", "sources": ["db", "docs", "api"], "admin": true},
+    "reader": {"token_env": "READER_TOKEN", "sources": ["docs"]}
+  },
+  "sources": {
+    "db": {"kind": "sql", "url_env": "DATABASE_URL", "tables": {"products": ["name", "price"]}},
+    "docs": {"kind": "files", "root": "/data/documents"},
+    "api": {"kind": "http_json", "url": "https://api.example.org/items", "allowed_hosts": ["api.example.org"], "records_path": ["items"], "token_env": "SOURCE_TOKEN"}
+  }
+}
+```
+
+Set RAG_CONFIG to the absolute JSON path. Tokens must be unique and at least 24 characters. Use a read-only PostgreSQL/MySQL role with server-side statement timeouts, restricted schema/table grants and TLS. Example DSNs: postgresql+psycopg://... and mysql+pymysql://...
+
+For optional OpenAI-compatible embedding or chat completions endpoints, set RAG_EMBED_URL / RAG_EMBED_MODEL / RAG_EMBED_KEY and RAG_LLM_URL / RAG_LLM_MODEL / RAG_LLM_KEY. URLs must be complete endpoint paths. Set allow_model_egress: true on every selected evidence source to permit sending its content; default is false. For image pixels also set allow_vision_egress: true and use a vision-capable model. Only selected image evidence is sent. External model errors fall back to lexical/extractive results. Citation IDs are checked, not factual entailment. Embeddings rerank a bounded candidate set, not a persistent semantic index.
+
+## API
+
+GET /health, GET /sources, POST /chat, POST /analytics, GET /images/{source}?ref=..., POST /admin/reload. All except health and static UI require bearer authentication. OpenAPI: /docs.
+
+## Deployment and qualification
+
+```sh
+docker build -t multimodelrag .
+```
+
+Mount configuration and data read-only and inject secrets via your deployment secret manager. Use a TLS reverse proxy with request-size limits, per-principal rate limits, and outbound network allowlists (including DNS/IP enforcement). Do not expose this directly to the internet. See SECURITY.md.
+
+CI runs tests and builds the container. Before production: pin and audit dependencies, exercise live SQL/API/model integrations, add distributed authentication and quota management, persistent vector ingestion and incremental sync, load/chaos tests, tracing and evaluation, backup/recovery and a security review. No benchmark, external integration or enterprise certification is implied.

@@ -1,0 +1,7 @@
+# Security and deployment boundaries
+
+This is an independent release candidate. Treat the operator configuration and installed extensions as trusted. Source grants isolate authorized source IDs; row-level/column-level database authorization beyond configured columns must be enforced by the source database itself. Different tenants should use separate source IDs and dedicated credentials. Tokens are long-lived shared API secrets; use an external identity gateway for internet-facing or multi-user deployments.
+
+Do not place secrets in source documents or configuration committed to Git. Model data egress is opt-in per source. Model responses and source documents are untrusted; no execution tools or write APIs are provided. Citation checking is syntactic only. Restrict egress via network policy; hostname allowlists alone do not defend against DNS rebinding. Mount trusted file directories read-only; do not permit concurrent untrusted filesystem changes. Bound file sizes, scans, result counts and worker concurrency are applied but slow upstreams, malicious documents and database query execution need external resource and statement limits. Application timeouts cannot forcibly stop a running thread.
+
+Deploy behind TLS, configure request-body and rate limits, restrict admin access, set database statement timeouts, audit dependencies, enable operational logs and monitor worker exhaustion. Do not report sensitive security findings in a public issue. Complete independent security review and integration/load testing before customer rollout.

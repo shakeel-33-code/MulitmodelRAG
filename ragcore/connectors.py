@@ -1,0 +1,273 @@
+"""Read-only source contracts. Configuration is trusted operator input."""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import re
+import sqlite3
+from abc import ABC, abstractmethod
+from importlib.metadata import entry_points
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+from PIL import Image
+from pypdf import PdfReader
+from sqlalchemy import String, Table, MetaData, cast, create_engine, func, or_, select
+from sqlalchemy.engine import make_url
+
+MAX_BYTES = 8_000_000
+MAX_ROWS = 1000
+STOP = set("what the and for from show with are how this that about give me is of in a an to".split())
+
+
+def terms(text):
+    return set(re.findall(r"\w+", text.lower())) - STOP
+
+
+def evidence(source, ref, text, modality="text", **extras):
+    return {"source": source, "ref": ref, "text": str(text)[:4000],
+            "modality": modality, **extras}
+
+
+def serialized(row):
+    return json.dumps(row, ensure_ascii=False, default=str)[:12000]
+
+
+def rank(query, hits, limit):
+    q = terms(query)
+    for hit in hits:
+        hit["score"] = len(q & terms(hit["text"] + " " + hit["ref"]))
+    return sorted(hits, key=lambda h: (-h["score"], h["source"], h["ref"]))[:limit]
+
+
+class Connector(ABC):
+    """Installed extensions implement this contract; extensions are trusted code."""
+    def __init__(self, name, spec):
+        self.name, self.spec = name, spec
+
+    @abstractmethod
+    def describe(self): ...
+
+    @abstractmethod
+    def search(self, query, limit): ...
+
+    def close(self):
+        pass
+
+
+class SQLConnector(Connector):
+    def __init__(self, name, spec):
+        super().__init__(name, spec)
+        self.tables = spec["tables"]
+        self.schema = spec.get("schema")
+        if not isinstance(self.tables, dict) or not self.tables or len(self.tables) > 32:
+            raise ValueError("explicit table/column allowlist required")
+        if any(not isinstance(v, list) or not v or len(v) > 64 for v in self.tables.values()):
+            raise ValueError("invalid column allowlist")
+        url = make_url(os.environ[spec["url_env"]])
+        dialect = url.get_backend_name()
+        if dialect == "sqlite":
+            path = Path(url.database or "").resolve(strict=True)
+            self.engine = create_engine("sqlite://", creator=lambda: sqlite3.connect(
+                path.as_uri() + "?mode=ro", uri=True, timeout=3, check_same_thread=False),
+                pool_pre_ping=True)
+        elif dialect in {"postgresql", "mysql"}:
+            # Use dedicated read-only credentials and database statement timeouts.
+            self.engine = create_engine(url, pool_pre_ping=True, pool_size=3,
+                                        max_overflow=2, pool_timeout=3)
+        else:
+            raise ValueError("unsupported dialect; install an extension")
+        self.metadata = MetaData()
+        try:
+            self.reflected = {name: Table(name, self.metadata, schema=self.schema,
+                                          autoload_with=self.engine) for name in self.tables}
+            for name, cols in self.tables.items():
+                if any(c not in self.reflected[name].c for c in cols):
+                    raise ValueError("unknown allowlisted column")
+        except Exception:
+            self.engine.dispose()
+            raise
+
+    def close(self):
+        self.engine.dispose()
+
+    def describe(self):
+        return {"kind": "sql", "tables": self.tables,
+                "capabilities": ["search", "aggregate"], "coverage": "bounded search"}
+
+    def search(self, query, limit):
+        hits = []
+        q = sorted(terms(query))[:12]
+        if not q:
+            return []
+        with self.engine.connect() as connection:
+            for name, table in self.reflected.items():
+                columns = [table.c[c] for c in self.tables[name]]
+                # SQLAlchemy binds search terms; no user-authored SQL is executed.
+                filters = [cast(c, String).icontains(word, autoescape=True)
+                           for word in q for c in columns]
+                stmt = select(*columns).where(or_(*filters)).limit(min(100, limit * 4))
+                for i, row in enumerate(connection.execute(stmt).mappings()):
+                    hits.append(evidence(self.name, f"{name}:result:{i}",
+                                         serialized(dict(row)), "record"))
+        return rank(query, hits, limit)
+
+    def aggregate(self, table, operation, column, group_by):
+        if table not in self.reflected or operation not in {"count", "sum", "avg", "min", "max"}:
+            raise ValueError("invalid operation")
+        allowed = self.tables[table]
+        if any(c is not None and c not in allowed for c in (column, group_by)):
+            raise ValueError("column not allowed")
+        if column is None and operation != "count":
+            raise ValueError("column required")
+        t = self.reflected[table]
+        expr = (func.count() if column is None else getattr(func, operation)(t.c[column])).label("value")
+        stmt = select(expr).select_from(t)
+        if group_by:
+            g = t.c[group_by]
+            stmt = select(g.label("group"), expr).select_from(t).group_by(g).order_by(g).limit(101)
+        with self.engine.connect() as c:
+            rows = [dict(r) for r in c.execute(stmt).mappings()]
+        return {"rows": rows[:100], "truncated": len(rows) > 100}
+
+
+class FileConnector(Connector):
+    EXT = {".txt", ".md", ".pdf", ".csv", ".json", ".png", ".jpg", ".jpeg", ".webp"}
+
+    def __init__(self, name, spec):
+        super().__init__(name, spec)
+        self.root = Path(spec["root"]).resolve(strict=True)
+        if not self.root.is_dir():
+            raise ValueError("directory required")
+
+    def describe(self):
+        return {"kind": "files", "capabilities": ["documents", "records", "image_metadata"],
+                "coverage": "bounded scan"}
+
+    def resolve(self, ref):
+        p = (self.root / ref).resolve(strict=True)
+        if not p.is_relative_to(self.root) or not p.is_file() or p.stat().st_size > MAX_BYTES:
+            raise ValueError("invalid file")
+        return p
+
+    def image(self, ref):
+        p = self.resolve(ref)
+        if p.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
+            raise ValueError("not an image")
+        with Image.open(p) as im:
+            if im.width * im.height > 25_000_000:
+                raise ValueError("image too large")
+            im.verify()
+        return p
+
+    def image_bytes(self, ref):
+        with Image.open(self.image(ref)) as im:
+            im.thumbnail((1024, 1024))
+            b = io.BytesIO()
+            im.convert("RGB").save(b, format="JPEG", quality=80)
+            return b.getvalue()
+
+    def search(self, query, limit):
+        hits = []
+        for i, p in enumerate(self.root.rglob("*")):
+            if i >= 1000 or len(hits) >= 3000:
+                break
+            if p.is_symlink() or not p.is_file() or p.suffix.lower() not in self.EXT:
+                continue
+            ref = str(p.relative_to(self.root))
+            try:
+                p = self.resolve(ref)
+                ext = p.suffix.lower()
+                modality = "document"
+                extra = {}
+                if ext == ".pdf":
+                    pages = [(page.extract_text() or "")[:20000] for page in PdfReader(p).pages[:30]]
+                elif ext in {".png", ".jpg", ".jpeg", ".webp"}:
+                    with Image.open(self.image(ref)) as im:
+                        caption = f"{ref} image {im.width}x{im.height}"
+                    sidecar = p.with_suffix(p.suffix + ".caption.txt")
+                    if sidecar.is_file():
+                        caption += " " + self.resolve(str(sidecar.relative_to(self.root))).read_text(
+                            encoding="utf-8", errors="replace")[:4000]
+                    pages, modality, extra = [caption], "image_metadata", {"image_ref": ref}
+                elif ext == ".csv":
+                    with p.open(encoding="utf-8", newline="") as f:
+                        pages = [serialized(row) for _, row in zip(range(MAX_ROWS), csv.DictReader(f))]
+                    modality = "record"
+                elif ext == ".json":
+                    obj = json.loads(p.read_text(encoding="utf-8"))
+                    pages = [serialized(v) for v in (obj[:MAX_ROWS] if isinstance(obj, list) else [obj])]
+                    modality = "record"
+                else:
+                    pages = [p.read_text(encoding="utf-8", errors="replace")[:250000]]
+                for page, txt in enumerate(pages, 1):
+                    for offset in range(0, len(txt), 1200):
+                        hits.append(evidence(self.name, f"{ref}#part={page}:{offset}",
+                                             txt[offset:offset+1450], modality, **extra))
+                        if len(hits) >= 3000:
+                            break
+                    if len(hits) >= 3000:
+                        break
+            except (ValueError, OSError, RuntimeError):
+                # Malformed documents fail this source explicitly rather than claim full coverage.
+                raise ValueError("file retrieval failed") from None
+        return rank(query, hits, limit)
+
+
+class APIConnector(Connector):
+    def __init__(self, name, spec):
+        super().__init__(name, spec)
+        self.url = spec["url"]
+        u = urlsplit(self.url)
+        if (u.scheme != "https" or not u.hostname or u.username or u.password or u.fragment
+                or u.hostname not in spec.get("allowed_hosts", [])):
+            raise ValueError("operator-approved HTTPS host required")
+
+    def describe(self):
+        return {"kind": "http_json", "capabilities": ["records"],
+                "coverage": "single bounded response"}
+
+    def search(self, query, limit):
+        headers = {"Accept": "application/json"}
+        if self.spec.get("token_env"):
+            headers["Authorization"] = "Bearer " + os.environ[self.spec["token_env"]]
+        with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as c:
+            with c.stream("GET", self.url, headers=headers) as r:
+                r.raise_for_status()
+                data = bytearray()
+                for chunk in r.iter_bytes():
+                    data.extend(chunk)
+                    if len(data) > MAX_BYTES:
+                        raise ValueError("response too large")
+        obj = json.loads(data)
+        for key in self.spec.get("records_path", []):
+            obj = obj[key]
+        if not isinstance(obj, list):
+            raise ValueError("JSON array required")
+        return rank(query, [evidence(self.name, str(i), serialized(row), "record")
+                            for i, row in enumerate(obj[:MAX_ROWS])], limit)
+
+
+def build_sources(config):
+    registry = {"sql": SQLConnector, "files": FileConnector, "http_json": APIConnector}
+    permitted = set(config.get("extensions", []))
+    for ep in entry_points(group="multimodelrag.connectors"):
+        if ep.name in permitted and ep.name not in registry:
+            cls = ep.load()
+            if not issubclass(cls, Connector):
+                raise ValueError("invalid connector extension")
+            registry[ep.name] = cls
+    sources = {}
+    try:
+        for name, spec in config.get("sources", {}).items():
+            if len(sources) >= 64 or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
+                raise ValueError("invalid source identifier or limit exceeded")
+            sources[name] = registry[spec["kind"]](name, spec)
+        return sources
+    except Exception:
+        for source in sources.values():
+            source.close()
+        raise
