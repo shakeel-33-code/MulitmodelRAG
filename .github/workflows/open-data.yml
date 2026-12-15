@@ -1,0 +1,21 @@
+name: Public data acceptance
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  usgs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-open-data.txt
+      - name: Real source and real embedding acceptance
+        run: python -m pytest -q -s tests/open_data_acceptance.py --junitxml=public-data-results.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-data-results
+          path: public-data-results.xml

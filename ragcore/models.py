@@ -12,6 +12,9 @@ from .connectors import FileConnector
 
 def call_model(url_env, model_env, key_env, payload):
     url, model = os.environ[url_env], os.environ[model_env]
+    if url_env == "RAG_EMBED_URL" and url == "local://fastembed":
+        from .local_embeddings import embedding_response
+        return embedding_response(model, payload)
     with httpx.Client(timeout=12, follow_redirects=False, trust_env=False) as client:
         response = client.post(url, json={"model": model, **payload},
                                headers={"Authorization": "Bearer " + os.getenv(key_env, "")})

@@ -126,3 +126,7 @@ Example direct request:
   }
 }
 ```
+
+## Real public data qualification
+
+See [public data acceptance](docs/open-data-validation.md) for the USGS catalog and actual pretrained embedding test. Install `requirements-open-data.txt`, then run `python -m pytest -q -s tests/open_data_acceptance.py`. Set `RAG_EMBED_URL=local://fastembed` and `RAG_EMBED_MODEL=BAAI/bge-small-en-v1.5` to use the optional local provider. The separate GitHub Actions workflow runs these tests on actual public data.
