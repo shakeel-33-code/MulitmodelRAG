@@ -14,8 +14,16 @@ jobs:
       - run: pip install -r requirements-open-data.txt
       - name: Real source and real embedding acceptance
         run: python -m pytest -q -s tests/open_data_acceptance.py --junitxml=public-data-results.xml
+      - name: Fifty-question independent oracle regression
+        if: always()
+        env:
+          PUBLIC_50_REPORT: public-50-report.jsonl
+        run: python -m pytest -q -s tests/open_data_50.py --junitxml=public-50-results.xml
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: public-data-results
-          path: public-data-results.xml
+          path: |
+            public-data-results.xml
+            public-50-results.xml
+            public-50-report.jsonl

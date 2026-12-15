@@ -30,7 +30,7 @@ def direct(source, plan):
     q = select(*cols).where(*(predicate(source, plan.table, f) for f in plan.filters))
     if plan.sort:
         c = column(source, plan.table, plan.sort)
-        q = q.order_by(c.desc() if plan.descending else c.asc())
+        q = q.order_by(c.desc() if plan.descending else c.asc(), *[pk.asc() for pk in t.primary_key.columns if pk.name != c.name])
     elif t.primary_key.columns:
         q = q.order_by(*t.primary_key.columns)
     with source.engine.connect() as conn:
