@@ -17,6 +17,8 @@ from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from .connectors import build_sources, SQLConnector, FileConnector
 from .models import rerank, synthesize
+from .vector_index import DenseIndex
+from .platform_api import register
 
 log = logging.getLogger("ragcore")
 
@@ -110,13 +112,16 @@ def create_app(config=None):
         app.state.slots = threading.BoundedSemaphore(8)
         app.state.requests = threading.BoundedSemaphore(8)
         app.state.reload = threading.Lock()
+        app.state.index_lock = threading.Lock()
+        app.state.index = DenseIndex(os.getenv("RAG_INDEX_PATH", ":memory:"))
         try:
             yield
         finally:
             app.state.pool.shutdown(wait=True, cancel_futures=True)
             app.state.registry.current.close()
+            app.state.index.close()
 
-    app = FastAPI(title="MultiModelRAG", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="MultiModelRAG", version="0.3.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def headers(request, call_next):
@@ -266,6 +271,7 @@ def create_app(config=None):
     def ui():
         return Path(__file__).with_name("index.html").read_text()
 
+    register(app, principal, authorized)
     return app
 
 

@@ -1,6 +1,6 @@
 # MultiModelRAG
 
-Independent domain-neutral multimodal retrieval, evidence synthesis and structured analytics. Version 0.2 is a production-oriented release candidate, not a certified production deployment.
+Independent domain-neutral multimodal retrieval, evidence synthesis and structured analytics. Version 0.3 is a production-oriented release candidate, not a certified production deployment.
 
 ## Run locally
 
@@ -70,3 +70,59 @@ docker build -t multimodelrag .
 Mount configuration and data read-only and inject secrets via your deployment secret manager. Use a TLS reverse proxy with request-size limits, per-principal rate limits, and outbound network allowlists (including DNS/IP enforcement). Do not expose this directly to the internet. See SECURITY.md.
 
 CI runs Python 3.12/3.13 tests, builds and starts the container for authenticated HTTP retrieval, and exercises SQL connectors against disposable PostgreSQL and MySQL services. HTTP API and model-provider behaviors are mocked. Use TEST_POSTGRES_URL and TEST_MYSQL_URL only with disposable test databases: tests create and drop a dedicated fixture table. Before production: pin and audit dependencies, exercise live SQL/API/model integrations, add distributed authentication and quota management, persistent vector ingestion and incremental sync, load/chaos tests, tracing and evaluation, backup/recovery and a security review. No benchmark, external integration or enterprise certification is implied.
+
+
+## Retrieval platform v1 (v0.3)
+POST /v1/chat accepts mode auto/direct/semantic/image/trend/hybrid, authorized sources,
+and optional typed direct/trend plans keyed by source. GET /v1/capabilities exposes the
+source catalog and index status. POST /v1/index/{source} refreshes a bounded source snapshot;
+DELETE clears the current generation. Index writes require admin and source egress opt-in.
+Set RAG_INDEX_PATH to a writable persistent volume file; default is in-memory.
+The exact-cosine SQLite vector store is intended for at most 1000 items per source;
+it is not a scalable ANN service. Index payloads contain source data; secure and encrypt
+the volume, purge retired configurations, and configure retention. A changed source
+configuration/credential identity/model invalidates access to the prior generation;
+old data remains on disk until operator cleanup. Refresh explicitly after data changes;
+max index age defaults to 86400 seconds. Publication is atomic; unchanged payload embeddings
+are reused. Provider model and credentials must be configured. The semantic tests use
+a deterministic mock, not a measured production embedding model.
+
+Direct plans execute selected columns, typed filters, sorting and limits. Trend plans
+aggregate real SQL values over a half-open date window in day/week/month buckets.
+No joins, arbitrary SQL, forecast or causal claims are implemented. The optional LLM planner
+for direct/trend validates JSON against strict contracts; operator opt-in is required.
+Without a plan, direct mode uses bounded keyword search; trend mode reports plan_required.
+Image mode retrieves caption/metadata evidence; optional vision synthesis receives actual
+pixels only with explicit image egress consent. It is not pixel-level similarity search.
+Hybrid combines ranked evidence with reciprocal rank fusion and can include explicit
+structured and trend results. Auto routes based on keywords/explicit plans; it is not
+a fully autonomous planner. Review generated claims: citation IDs are not entailment checks.
+
+Example direct request:
+```json
+{
+  "question": "Show orders above 100",
+  "mode": "direct",
+  "sources": [
+    "db"
+  ],
+  "direct": {
+    "db": {
+      "table": "orders",
+      "columns": [
+        "id",
+        "total"
+      ],
+      "filters": [
+        {
+          "column": "total",
+          "op": "gt",
+          "value": 100
+        }
+      ],
+      "sort": "total",
+      "descending": true
+    }
+  }
+}
+```
