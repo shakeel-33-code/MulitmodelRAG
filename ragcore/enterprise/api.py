@@ -41,7 +41,7 @@ def register_enterprise(app,principal,authorized,snapshot_factory,mutable_config
     @app.get("/v2/studio/templates")
     def list_templates(auth=Depends(principal)):
         if not auth[1][2]: raise HTTPException(403,"Administrator required")
-        return templates(auth[0].config)
+        return templates(auth[0].config,auth[1][0])
 
     @app.post("/v2/studio/activate")
     def activate_source(body:Activate,request:Request,auth=Depends(principal)):

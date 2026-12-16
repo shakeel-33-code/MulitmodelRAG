@@ -1,5 +1,6 @@
 """Approved schema graph, never inferred cross-system identity."""
 from collections import deque
+from hashlib import sha256
 from pydantic import Field
 from ragcore.contracts import Contract
 from ragcore.connectors import SQLConnector
@@ -27,6 +28,22 @@ def graph(snapshot, grants):
         if edge.id in edges:
             raise ValueError("duplicate relationship")
         edges[edge.id]=edge
+    # Discover actual single-column foreign keys only. Never guess cross-source identity.
+    for name in sorted(grants):
+        src=snapshot.sources[name]
+        if not isinstance(src,SQLConnector): continue
+        for table,reflected in src.reflected.items():
+            for constraint in reflected.foreign_key_constraints:
+                if len(constraint.elements)!=1: continue
+                fk=constraint.elements[0]
+                target=fk.column
+                if (fk.parent.name not in src.tables[table] or target.name not in src.tables.get(target.table.name,[])
+                        or target.table.schema!=reflected.schema): continue
+                raw=f"{name}:{table}:{fk.parent.name}:{target.table.name}:{target.name}"
+                key="fk_"+sha256(raw.encode()).hexdigest()[:32]
+                edges.setdefault(key,Relationship(id=key,
+                    left=Endpoint(source=name,table=table,column=fk.parent.name),
+                    right=Endpoint(source=name,table=target.table.name,column=target.name)))
     return edges
 
 def path(edges,start,end):

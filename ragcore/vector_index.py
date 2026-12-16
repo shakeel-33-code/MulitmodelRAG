@@ -122,5 +122,6 @@ class DenseIndex:
             score=sum(a*b for a,b in zip(q,json.loads(vector)))
             if score >= float(source.spec.get("semantic_min_score",0.2)):
                 h["score"]=score
+                h["index_built_at"]=generation[0]
                 hits.append(h)
         return sorted(hits,key=lambda h:(-h["score"],h["ref"]))[:limit]

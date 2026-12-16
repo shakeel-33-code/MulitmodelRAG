@@ -22,6 +22,8 @@ from .platform_api import register
 from .enterprise.api import register_enterprise
 from .enterprise.traces import TraceStore
 from .enterprise.visual import CLIP
+from .enterprise.tenant import validate as validate_tenants, may_reload
+from .enterprise.ops_api import register_ops
 
 log = logging.getLogger("ragcore")
 
@@ -42,6 +44,7 @@ class Analytics(BaseModel):
 
 class Snapshot:
     def __init__(self, config):
+        validate_tenants(config)
         self.config = config
         self.users = {}
         tokens = set()
@@ -118,6 +121,8 @@ def create_app(config=None):
         app.state.index_lock = threading.Lock()
         app.state.traces = TraceStore()
         app.state.clip = CLIP()
+        app.state.schema_lock = threading.Lock()
+        app.state.schema_digests = {}
         app.state.index = DenseIndex(os.getenv("RAG_INDEX_PATH", ":memory:"))
         try:
             yield
@@ -126,7 +131,7 @@ def create_app(config=None):
             app.state.registry.current.close()
             app.state.index.close()
 
-    app = FastAPI(title="MultiModelRAG", version="0.5.0", lifespan=lifespan)
+    app = FastAPI(title="MultiModelRAG", version="0.6.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def headers(request, call_next):
@@ -166,7 +171,7 @@ def create_app(config=None):
 
     @app.post("/admin/reload")
     def reload(request: Request, auth=Depends(principal)):
-        if not auth[1][2]:
+        if not auth[1][2] or not may_reload(auth[0].config, auth[1][0]):
             raise HTTPException(403, "Administrator required")
         if not request.app.state.reload.acquire(blocking=False):
             raise HTTPException(409, "Reload already in progress")
@@ -278,6 +283,7 @@ def create_app(config=None):
 
     register(app, principal, authorized)
     register_enterprise(app, principal, authorized, Snapshot, config is None)
+    register_ops(app, principal, authorized)
     return app
 
 

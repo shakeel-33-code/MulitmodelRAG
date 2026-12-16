@@ -10,6 +10,7 @@ from .orchestrator import run_source, respond
 from .planner import select_mode
 from .agents.planning import enabled, plan_question
 from .agents.correction import reformulate
+from .enterprise.integrity import annotate
 
 def register(app, principal, authorized):
     @app.get("/v1/capabilities")
@@ -142,6 +143,7 @@ def register(app, principal, authorized):
             output["correction"]=correction
             output["request_id"]=request.state.request_id
             output["planner"]=planner
+            annotate(output,state.index,snap.sources)
             state.traces.put(request.state.request_id, auth[1][0], names, output, time.perf_counter()-started)
             return output
         finally:
