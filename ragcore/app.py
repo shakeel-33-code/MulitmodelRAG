@@ -19,6 +19,8 @@ from .connectors import build_sources, SQLConnector, FileConnector
 from .models import rerank, synthesize
 from .vector_index import DenseIndex
 from .platform_api import register
+from .enterprise.api import register_enterprise
+from .enterprise.traces import TraceStore
 
 log = logging.getLogger("ragcore")
 
@@ -113,6 +115,7 @@ def create_app(config=None):
         app.state.requests = threading.BoundedSemaphore(8)
         app.state.reload = threading.Lock()
         app.state.index_lock = threading.Lock()
+        app.state.traces = TraceStore()
         app.state.index = DenseIndex(os.getenv("RAG_INDEX_PATH", ":memory:"))
         try:
             yield
@@ -121,7 +124,7 @@ def create_app(config=None):
             app.state.registry.current.close()
             app.state.index.close()
 
-    app = FastAPI(title="MultiModelRAG", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="MultiModelRAG", version="0.4.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def headers(request, call_next):
@@ -272,6 +275,7 @@ def create_app(config=None):
         return Path(__file__).with_name("index.html").read_text()
 
     register(app, principal, authorized)
+    register_enterprise(app, principal, authorized, Snapshot, config is None)
     return app
 
 

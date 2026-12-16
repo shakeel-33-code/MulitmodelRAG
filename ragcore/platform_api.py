@@ -1,5 +1,6 @@
 """Versioned retrieval routes. Reuses the existing authorization and snapshot lifecycle."""
 import threading
+import time
 from concurrent.futures import wait
 from fastapi import Depends, HTTPException, Request
 from .contracts import Ask
@@ -63,6 +64,7 @@ def register(app, principal, authorized):
             raise HTTPException(400,"Plan source must be selected")
         if not state.requests.acquire(blocking=False):
             raise HTTPException(429,"Service busy")
+        started = time.perf_counter()
         try:
             planner = "explicit" if body.direct or body.trend else "rules"
             if enabled() and not body.direct and not body.trend:
@@ -113,6 +115,7 @@ def register(app, principal, authorized):
             output=respond(body,mode,results,snap.sources)
             output["request_id"]=request.state.request_id
             output["planner"]=planner
+            state.traces.put(request.state.request_id, auth[1][0], names, output, time.perf_counter()-started)
             return output
         finally:
             state.requests.release()

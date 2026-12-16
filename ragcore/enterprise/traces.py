@@ -1,0 +1,36 @@
+"""Process-local bounded debug records; never store prompts, credentials or row contents."""
+from collections import OrderedDict
+import threading
+import time
+
+class TraceStore:
+    def __init__(self,limit=500,ttl=3600):
+        self.lock=threading.Lock()
+        self.items=OrderedDict()
+        self.limit=limit
+        self.ttl=ttl
+
+    def put(self,ident,owner,sources,output,elapsed):
+        item={"request_id":ident,"mode":output.get("mode"),"planner":output.get("planner"),
+              "generation":output.get("generation"),"elapsed_ms":round(elapsed*1000,2),
+              "sources":sorted(sources),"evidence_count":len(output.get("evidence",[])),
+              "partial":bool(output.get("partial")),"diagnostics":[
+                  {k:d[k] for k in ("source","engine","status") if k in d}
+                  for d in output.get("diagnostics",[])],
+              "ranking":[{"source":h["source"],"modality":h["modality"],
+                          "fusion_score":h.get("fusion_score")} for h in output.get("evidence",[])]}
+        with self.lock:
+            self.items[ident]=(time.monotonic(),owner,item)
+            self.items.move_to_end(ident)
+            while len(self.items)>self.limit: self.items.popitem(last=False)
+
+    def get(self,ident,owner,grants):
+        with self.lock:
+            entry=self.items.get(ident)
+            if entry is None: return None
+            stamp,who,item=entry
+            if time.monotonic()-stamp>self.ttl:
+                del self.items[ident]
+                return None
+            if who!=owner or not set(item["sources"])<=grants: return None
+            return item

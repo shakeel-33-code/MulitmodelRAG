@@ -134,3 +134,7 @@ See [public data acceptance](docs/open-data-validation.md) for the USGS catalog 
 ## Groq intelligent agents
 
 See [agent setup and live qualification](docs/llm-agents.md). Copy `.env.example` to the ignored `.env`, supply a fresh Groq key, and enable the schema-aware intent and grounded response agents. The manually dispatched live workflow requires the `GROQ_API_KEY` repository secret.
+
+## Intelligence Studio and federation
+
+See [enterprise extensions](docs/enterprise.md). The `/studio` interface, approved connector activation, relationship graph, bounded read-only workflows, chart data and owner-scoped retrieval traces are available in v0.4.
