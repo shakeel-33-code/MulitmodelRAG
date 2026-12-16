@@ -6,6 +6,7 @@ from .contracts import Ask
 from .ingestion import scan
 from .orchestrator import run_source, respond
 from .planner import select_mode
+from .agents.planning import enabled, plan_question
 
 def register(app, principal, authorized):
     @app.get("/v1/capabilities")
@@ -63,6 +64,21 @@ def register(app, principal, authorized):
         if not state.requests.acquire(blocking=False):
             raise HTTPException(429,"Service busy")
         try:
+            planner = "explicit" if body.direct or body.trend else "rules"
+            if enabled() and not body.direct and not body.trend:
+                try:
+                    plan = plan_question(body, {n: snap.sources[n] for n in names}, state.index)
+                except PermissionError:
+                    raise HTTPException(403, "Model egress not approved for selected sources") from None
+                except Exception:
+                    raise HTTPException(502, "LLM planner failed or returned an invalid plan") from None
+                if plan.clarification:
+                    return {"request_id":request.state.request_id,"mode":plan.mode,"planner":"llm",
+                            "generation":"clarification","answer":plan.clarification,"evidence":[],
+                            "records":[],"analytics":[],"diagnostics":[],"partial":False}
+                names = plan.sources
+                body = body.model_copy(update={"mode":plan.mode,"sources":names,"direct":plan.direct,"trend":plan.trend})
+                planner = "llm"
             mode=select_mode(body)
             results={}
             futures={}
@@ -96,6 +112,7 @@ def register(app, principal, authorized):
                 results[futures[f]]=failure("timeout")
             output=respond(body,mode,results,snap.sources)
             output["request_id"]=request.state.request_id
+            output["planner"]=planner
             return output
         finally:
             state.requests.release()
