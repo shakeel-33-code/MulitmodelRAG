@@ -11,10 +11,27 @@ from .relationships import graph,path
 from .execution import Workflow,execute
 from .studio import Activate,activate,templates,persist
 from .analytics import chart
+from . import agentic, visual
+from pydantic import model_validator
 
 class ChartRequest(Contract):
     source: str
     plan: TrendPlan
+
+class AgentRequest(Contract):
+    question: str = Field(min_length=2,max_length=4000)
+    sources: list[str] = Field(min_length=1,max_length=16)
+
+class VisualRequest(Contract):
+    source: str
+    query: str | None = Field(default=None,min_length=2,max_length=1000)
+    reference: str | None = Field(default=None,min_length=1,max_length=500)
+    limit: int = Field(default=10,ge=1,le=30)
+    @model_validator(mode="after")
+    def check(self):
+        if bool(self.query)==bool(self.reference):
+            raise ValueError("provide exactly one query or reference")
+        return self
 
 def register_enterprise(app,principal,authorized,snapshot_factory,mutable_config):
     @app.get("/studio",response_class=HTMLResponse)
@@ -107,3 +124,35 @@ def register_enterprise(app,principal,authorized,snapshot_factory,mutable_config
         result=request.app.state.traces.get(ident,auth[1][0],auth[1][1])
         if result is None: raise HTTPException(404,"Trace unavailable")
         return result
+
+    @app.post("/v2/agent")
+    def ask_agent(body:AgentRequest,request:Request,auth=Depends(principal)):
+        src={n:authorized(auth,n) for n in body.sources}
+        state=request.app.state
+        if not state.requests.acquire(blocking=False): raise HTTPException(429,"Service busy")
+        if not state.slots.acquire(blocking=False):
+            state.requests.release()
+            raise HTTPException(429,"Service busy")
+        try:
+            return agentic.run(body.question,src,graph(auth[0],set(src)),state.index)
+        except PermissionError:
+            raise HTTPException(403,"Model egress denied") from None
+        except Exception:
+            raise HTTPException(502,"Agent planning or execution failed") from None
+        finally:
+            state.slots.release()
+            state.requests.release()
+
+    @app.post("/v2/visual")
+    def visual_search(body:VisualRequest,request:Request,auth=Depends(principal)):
+        src=authorized(auth,body.source)
+        state=request.app.state
+        if not state.slots.acquire(blocking=False): raise HTTPException(429,"Service busy")
+        try:
+            return visual.search(src,state.clip,body.query,body.limit,body.reference)
+        except PermissionError:
+            raise HTTPException(403,"Visual indexing disabled") from None
+        except Exception:
+            raise HTTPException(502,"Visual search failed") from None
+        finally:
+            state.slots.release()

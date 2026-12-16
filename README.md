@@ -138,3 +138,7 @@ See [agent setup and live qualification](docs/llm-agents.md). Copy `.env.example
 ## Intelligence Studio and federation
 
 See [enterprise extensions](docs/enterprise.md). The `/studio` interface, approved connector activation, relationship graph, bounded read-only workflows, chart data and owner-scoped retrieval traces are available in v0.4.
+
+## Optional intelligence and credential-free model tests
+
+See [v0.5 intelligence qualification](docs/intelligence-qualification.md) for visual retrieval, bounded correction, independent review, agentic workflows and Ollama fallback.

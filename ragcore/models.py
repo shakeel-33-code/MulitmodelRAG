@@ -9,11 +9,13 @@ import httpx
 
 from .connectors import FileConnector
 from .agents.prompts import RESPONSE_AGENT_V1
+from .agents import verification
+from .enterprise.governance import evidence_payload, outbound_question, protected
 
 
 def call_model(url_env, model_env, key_env, payload):
     url = os.environ[url_env]
-    model = os.getenv(model_env) or (os.getenv("RAG_LLM_MODEL") if model_env == "RAG_PLANNER_MODEL" else None)
+    model = os.getenv(model_env) or (os.getenv("RAG_LLM_MODEL") if model_env in {"RAG_PLANNER_MODEL","RAG_VERIFIER_MODEL"} else None)
     if not model:
         raise ValueError("model not configured")
     if url_env == "RAG_EMBED_URL" and url == "local://fastembed":
@@ -22,7 +24,8 @@ def call_model(url_env, model_env, key_env, payload):
     key = os.getenv(key_env, "")
     if not key and key_env == "RAG_LLM_KEY" and url == "https://api.groq.com/openai/v1/chat/completions":
         key = os.getenv("GROQ_API_KEY", "")
-    with httpx.Client(timeout=20, follow_redirects=False, trust_env=False) as client:
+    timeout = max(1,min(180,float(os.getenv("RAG_MODEL_TIMEOUT","20"))))
+    with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
         response = client.post(url, json={"model": model, **payload},
                                headers={"Authorization": "Bearer " + key})
         response.raise_for_status()
@@ -61,12 +64,12 @@ def synthesize(question, hits, sources):
     if not all(sources[h["source"]].spec.get("allow_model_egress", False) for h in hits):
         return extractive, "extractive", "model_egress_disabled"
     try:
-        content = [{"type": "text", "text": json.dumps({"question": question,
-                    "evidence": [{k: h[k] for k in ("id", "source", "ref", "text", "modality")}
-                                 for h in hits]})}]
+        outbound_question(question, [sources[h["source"]] for h in hits])
+        payload = evidence_payload(hits, sources)
+        content = [{"type": "text", "text": json.dumps({"question": question, "evidence": payload})}]
         for h in [x for x in hits if x.get("image_ref")][:2]:
             source = sources[h["source"]]
-            if isinstance(source, FileConnector) and source.spec.get("allow_vision_egress", False) and os.getenv("RAG_LLM_VISION_ENABLED", "").lower() == "true":
+            if isinstance(source, FileConnector) and not source.spec.get("mask_model_pii",False) and source.spec.get("allow_vision_egress", False) and os.getenv("RAG_LLM_VISION_ENABLED", "").lower() == "true":
                 data = base64.b64encode(source.image_bytes(h["image_ref"])).decode()
                 content.extend([{"type": "text", "text": f"Image for {h['id']}"},
                                 {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + data}}])
@@ -78,6 +81,8 @@ def synthesize(question, hits, sources):
         ids = re.findall(r"\[(E\d+)\]", answer)
         if not ids or not set(ids) <= {h["id"] for h in hits}:
             raise ValueError("invalid citation IDs")
+        if verification.enabled() and not verification.verify(question,answer,payload,call_model):
+            return extractive, "extractive", "answer_verification_rejected"
         return answer, "generated", None
     except Exception:
         return extractive, "extractive", "model_fallback"

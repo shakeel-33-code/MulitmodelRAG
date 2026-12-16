@@ -4,6 +4,7 @@ import os
 import re
 from . import models
 from .contracts import DirectPlan, TrendPlan
+from .enterprise.governance import outbound_question
 
 def select_mode(body):
     if body.mode!="auto":
@@ -27,6 +28,7 @@ def plan_source(question, source, kind):
     # Operator opts in to sharing schema and question with the configured model.
     if not os.getenv("RAG_LLM_URL") or not source.spec.get("allow_model_egress",False):
         return None
+    outbound_question(question,[source])
     catalog=source.describe()
     if catalog.get("kind")!="sql":
         return None

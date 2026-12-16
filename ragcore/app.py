@@ -21,6 +21,7 @@ from .vector_index import DenseIndex
 from .platform_api import register
 from .enterprise.api import register_enterprise
 from .enterprise.traces import TraceStore
+from .enterprise.visual import CLIP
 
 log = logging.getLogger("ragcore")
 
@@ -116,6 +117,7 @@ def create_app(config=None):
         app.state.reload = threading.Lock()
         app.state.index_lock = threading.Lock()
         app.state.traces = TraceStore()
+        app.state.clip = CLIP()
         app.state.index = DenseIndex(os.getenv("RAG_INDEX_PATH", ":memory:"))
         try:
             yield
@@ -124,7 +126,7 @@ def create_app(config=None):
             app.state.registry.current.close()
             app.state.index.close()
 
-    app = FastAPI(title="MultiModelRAG", version="0.4.0", lifespan=lifespan)
+    app = FastAPI(title="MultiModelRAG", version="0.5.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def headers(request, call_next):

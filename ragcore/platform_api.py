@@ -1,5 +1,6 @@
 """Versioned retrieval routes. Reuses the existing authorization and snapshot lifecycle."""
 import threading
+import os
 import time
 from concurrent.futures import wait
 from fastapi import Depends, HTTPException, Request
@@ -8,6 +9,7 @@ from .ingestion import scan
 from .orchestrator import run_source, respond
 from .planner import select_mode
 from .agents.planning import enabled, plan_question
+from .agents.correction import reformulate
 
 def register(app, principal, authorized):
     @app.get("/v1/capabilities")
@@ -112,7 +114,32 @@ def register(app, principal, authorized):
             for f in pending:
                 f.cancel()
                 results[futures[f]]=failure("timeout")
+            correction = "not_needed"
+            if (os.getenv("RAG_CORRECT_ENABLED","").lower()=="true"
+                    and mode in {"semantic","hybrid"} and not body.direct and not body.trend
+                    and not pending and not any(r["diagnostics"] for r in results.values())
+                    and not any(g for r in results.values() for g in r["groups"])):
+                correction = "no_rewrite"
+                try:
+                    rewritten = reformulate(body.question,{n:snap.sources[n] for n in names})
+                    if rewritten:
+                        correction = "retried"
+                        retry_body=body.model_copy(update={"question":rewritten})
+                        # Sequential bounded retry, with source admission.
+                        for name in names:
+                            if not state.slots.acquire(blocking=False):
+                                results[name]=failure("busy")
+                                continue
+                            try:
+                                results[name]=run_source(retry_body,mode,snap.sources[name],state.index)
+                            except Exception:
+                                results[name]=failure("failed")
+                            finally:
+                                state.slots.release()
+                except Exception:
+                    correction = "failed"
             output=respond(body,mode,results,snap.sources)
+            output["correction"]=correction
             output["request_id"]=request.state.request_id
             output["planner"]=planner
             state.traces.put(request.state.request_id, auth[1][0], names, output, time.perf_counter()-started)

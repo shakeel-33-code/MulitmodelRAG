@@ -7,6 +7,7 @@ from pydantic import Field, model_validator
 from ragcore.contracts import Contract, DirectPlan, TrendPlan
 from ragcore import models
 from .prompts import INTENT_PLANNER_V1
+from ragcore.enterprise.governance import outbound_question
 
 class ExecutionPlan(Contract):
     mode: Literal["direct","semantic","image","trend","hybrid"]
@@ -87,6 +88,7 @@ def plan_question(body,sources,index):
     if not catalog or set(catalog)!=set(sources):
         # Do not silently omit private sources or send their schema to the model.
         raise PermissionError("agent planning requires source egress opt-in")
+    outbound_question(body.question,sources.values())
     request={"question":body.question,"requested_mode":body.mode,
              "catalog":catalog,"schema":ExecutionPlan.model_json_schema()}
     result=models.call_model("RAG_LLM_URL","RAG_PLANNER_MODEL","RAG_LLM_KEY",{

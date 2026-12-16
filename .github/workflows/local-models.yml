@@ -1,0 +1,42 @@
+name: Credential-free model qualification
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/local-models.yml'
+      - 'tests/live_visual.py'
+      - 'tests/live_local_llm.py'
+permissions:
+  contents: read
+jobs:
+  visual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-open-data.txt
+      - run: python -m pytest -q -s tests/live_visual.py
+  local-llm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-dev.txt
+      - name: Start local inference
+        run: |
+          docker run -d --name rag-ollama -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          for i in {1..60}; do
+            if curl -fsS http://127.0.0.1:11434/api/tags; then break; fi
+            sleep 2
+          done
+          docker exec rag-ollama ollama pull qwen2.5:3b
+      - run: python -m pytest -q -s tests/live_local_llm.py
+      - if: always()
+        run: docker rm -f rag-ollama || true
