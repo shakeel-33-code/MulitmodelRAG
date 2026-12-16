@@ -1,5 +1,11 @@
 name: Groq live qualification
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/groq-live.yml'
+      - 'tests/live_groq.py'
 permissions:
   contents: read
 jobs:
@@ -9,6 +15,14 @@ jobs:
     env:
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
     steps:
+      - name: Verify credential is configured (without printing it)
+        shell: bash
+        run: |
+          if [ -z "$GROQ_API_KEY" ]; then
+            echo '::error::GROQ_API_KEY repository Actions secret is missing. No live inference was attempted.'
+            exit 1
+          fi
+          echo 'Groq credential is configured; live authentication will be tested next.'
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
