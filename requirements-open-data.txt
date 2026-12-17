@@ -1,2 +1,2 @@
 -r requirements-dev.txt
-fastembed>=0.7,<1
+-r requirements-models.txt

@@ -1,5 +1,7 @@
 # Intelligence extensions v0.5
 
+This page records the initial v0.5 qualification. See [v0.7 release qualification](production-qualification.md) for persistent CLIP, provider compatibility, browser and workload checks.
+
 Optional RAG_CORRECT_ENABLED=true retries a zero-evidence semantic/hybrid search once, without explicit structured plans and without changing source grants. It does not guarantee semantic equivalence or recover every error. RAG_VERIFY_ENABLED=true uses an additional model verdict; rejected answers fall back to extractive results. This is not a formal entailment proof. RAG_VERIFIER_MODEL defaults to response model. mask_model_pii on source masks common emails, formatted phones and selected token patterns in outbound generation evidence, rejects matching sensitive questions in new planner/correction paths, and disables image-pixel egress. It is not complete DLP: source metadata, embeddings, structured results and legacy paths require separate security policy. Never opt unapproved sensitive data into egress.
 
 POST /v2/agent accepts question and explicit authorized source IDs; model plans a typed workflow using approved relationships. Results are bounded; joined evidence records participating source IDs. POST /v2/visual accepts source, query or reference, limit. Set allow_visual_index=true for a file source. Install requirements-open-data.txt for actual paired CLIP embeddings. Visual search enumerates at most 128 images/1000 filesystem entries and uses a bounded process-local content cache; not an ANN or persistent visual index.

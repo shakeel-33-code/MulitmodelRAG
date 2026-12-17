@@ -1,6 +1,8 @@
 .git
 .venv
 .env
+.env.*
+.rag-platform
 *.db
 *.local.json
 __pycache__

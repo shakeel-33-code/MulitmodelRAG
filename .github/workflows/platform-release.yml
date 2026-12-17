@@ -1,0 +1,72 @@
+name: Platform release gates
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  live-infrastructure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-open-data.txt
+      - name: Provision disposable services and qualify retrieval
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RAG_QA_POSTGRES_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          export RAG_QA_MYSQL_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          export RAG_QA_QDRANT_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          compose=(docker compose -p platform-gates -f tests/compose.services.yml --profile mysql)
+          trap '"${compose[@]}" down -v' EXIT
+          "${compose[@]}" up -d --wait
+          export TEST_POSTGRES_URL="postgresql+psycopg://rag:${RAG_QA_POSTGRES_PASSWORD}@$("${compose[@]}" port postgres 5432)/rag_qa"
+          export TEST_MYSQL_URL="mysql+pymysql://rag:${RAG_QA_MYSQL_PASSWORD}@$("${compose[@]}" port mysql 3306)/rag_qa"
+          export TEST_QDRANT_URL="http://$("${compose[@]}" port qdrant 6333)"
+          export TEST_QDRANT_API_KEY="$RAG_QA_QDRANT_API_KEY"
+          export TEST_REDIS_URL="redis://$("${compose[@]}" port redis 6379)/0"
+          export RAG_BENCHMARK_REPORT=retrieval-200.json
+          python -m pytest -q -s --junitxml=integration.xml
+          python -m pytest -q -s tests/live_infrastructure.py tests/live_reranker.py tests/retrieval_benchmark.py --junitxml=qualification.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: platform-qualification
+          path: |
+            integration.xml
+            qualification.xml
+            retrieval-200.json
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-browser.txt
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest -q tests/browser_workflows.py
+  dependency-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pip-audit==2.10.0
+      - run: pip-audit --strict -r requirements.txt -r requirements-models.txt
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: python examples/compose_demo.py
+      - run: docker compose --env-file .rag-platform/.env config --quiet
+      - run: docker compose --env-file .rag-platform/.env up -d --build --wait
+      - run: python tests/compose_smoke.py
+      - if: always()
+        run: docker compose --env-file .rag-platform/.env down -v

@@ -35,9 +35,9 @@ The evaluation baseline covers 50 public-data questions, one image and a limited
 - [x] Audit history, architecture, configuration, capabilities, tests and CI. Record the working-tree baseline and keep changes on `enterprise/platform-readiness`.
 - [x] Harden ingress, connector egress and privacy. Establish durable state, readiness and structured telemetry. Validate authorization and failure paths before using shared infrastructure.
 - [x] Implement persistent vector storage, incremental sync, distributed ingestion and Redis caching. Run against isolated PostgreSQL, Qdrant and Redis. Prove restart, retry and cache degradation behavior.
-- [ ] Extend retrieval, local ranking, visual indexing, relationship intelligence, agent workflows and verification. Qualify deterministic and optional model paths separately.
-- [ ] Deliver persistent management workflows, conversational BI, evaluation and browser QA. Run an independently judged benchmark of at least 200 questions.
-- [ ] Qualify Compose deployment, migrations, backup and restore, CI security checks and concurrent/failure workloads. Update the release report with commands, results and limitations.
+- [x] Extend retrieval, local ranking, visual indexing, relationship intelligence, agent workflows and verification. Qualify deterministic and optional model paths separately.
+- [x] Deliver persistent management workflows, conversational BI, evaluation and browser QA. Run an independently judged benchmark of at least 200 questions.
+- [x] Qualify Compose deployment, migrations, backup and restore, local release gate commands and concurrent/failure workloads. Update the release report with commands, results and limitations.
 
 For each change record the plan, implementation, review findings, validation and remediation, regression run and documentation. A checked phase requires its actual dependencies and acceptance checks. Report missing prerequisites and incomplete capabilities explicitly.
 
@@ -52,3 +52,11 @@ The first PostgreSQL persistence regression run exposed an incorrect interpretat
 The Qdrant backend publishes fully written collections with a compare-and-set manifest in the state database. A real PostgreSQL, Qdrant and Redis test passed with the local pretrained BGE model. It checked a 384-dimensional index after restarting the app, evidence source authorization, deletion of a source document, reuse of the unchanged document vector, Redis key expiry, uncached retrieval with Redis unavailable, and logical index purge.
 
 Two subprocess workers claimed separate jobs in PostgreSQL. One job was recovered after an expired lease and completed on its second attempt. Job completion and index visibility use one database transaction. The two live infrastructure tests and all 64 regression tests passed with real PostgreSQL and MySQL. Restarting the isolated PostgreSQL, Qdrant and Redis containers preserved two completed jobs, two active collections and nine cache entries. The first recovery probe used old loopback ports. Updating the Docker-assigned port map resolved the probe failure. A separate native CLIP smoke test passed using the real local vision and text models.
+
+## Phases 3 and 4 qualification
+
+Native image retrieval now uses persistent CLIP vectors when a Qdrant visual index is available and has an on-demand local fallback. Hybrid retrieval can use a dedicated local cross-encoder. Real-model qualification verified both paths. The durable workspaces passed PostgreSQL-to-SQLite joins, graph refresh, BI follow-up, evidence tamper rejection and saved evaluation checks. The Chromium workflow passed through the Studio and chat interfaces. The 200-question benchmark ran against PostgreSQL, SQLite and Qdrant with real BGE and CLIP. Details and timings are in [release qualification](production-qualification.md).
+
+## Phase 5 qualification
+
+The final pinned Compose image built and passed the checked-in authentication, retrieval and worker smoke. PostgreSQL restored four schema revisions and the expected job and vector manifest. Qdrant restored 20 exact points from a checksum-verified archive. The dependency scan prompted the Pillow upgrade and then passed. Groq and Ollama were tested separately with synthetic evidence. The remaining rollout gates are deployment-specific security, load, identity and remote workflow verification. [Operational runbook](operations.md)

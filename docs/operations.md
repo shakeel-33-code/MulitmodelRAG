@@ -2,6 +2,16 @@
 
 Use `RAG_CONFIG` for the trusted source and user grants file. Source URLs and tokens are obtained through the referenced environment variables. Start Uvicorn with `--env-file .env` for local development and bind to loopback. Keep the `.env` file outside the container image and inject deployment secrets at runtime.
 
+## Docker Compose
+
+Run `python examples/compose_demo.py`, then `docker compose --env-file .rag-platform/.env up -d --build --wait`. The script creates synthetic read-only source data, a writable configuration directory for the Studio, and random local credentials. Set `RAG_HTTP_PORT` to change the loopback port. Use the generated `RAG_API_TOKEN` at `/` or `/studio`.
+
+Run `python tests/compose_smoke.py` to exercise application startup, authentication, lexical retrieval, the distributed worker and real semantic search in the demo. Pass `--url` when the stack uses a different port.
+
+The API and worker share the trusted source configuration. The API is the single configuration writer. Keep source inputs mounted read-only and limit configuration directory writes to the application publisher and authorized operator. PostgreSQL, Qdrant and Redis have named volumes and no published host ports in this profile. The optional local model packages and initial model downloads can be disabled with `RAG_INSTALL_LOCAL_MODELS=false` when using external embedding inference or typed retrieval only.
+
+To configure Groq, set the provider URL, model IDs, `GROQ_API_KEY`, and `RAG_AGENT_ENABLED` in the runtime env file. To use Ollama, set its reachable OpenAI-compatible completion URL and available model IDs. From a container, address a service on the Compose network by service name or use the host bridge that your Docker installation exposes. Keep `allow_model_egress` limited to approved sources even when testing. [Groq API setup](llm-agents.md)
+
 ## Durable application state
 
 Set `RAG_STATE_URL=sqlite:///./rag-state.db` for a single-instance deployment or supply a PostgreSQL DSN for shared state. Use an application-state role and database separate from the read-only source connectors. The app applies numbered schema migrations on startup under a database lock. Stop the app before backing up local SQLite with the SQLite backup API. Take PostgreSQL backups with `pg_dump` and verify imports with `pg_restore` against a separate database before replacing stored data.
@@ -29,3 +39,29 @@ Use one or more `python -m ragcore.worker --env-file .env` processes with the sa
 Queue a refresh at `POST /v2/ingestion/{source}` as an administrator for that source. Use `Idempotency-Key` to replay the same job for up to the seven-day job retention period. A different key during an active refresh returns HTTP 409. Inspect authorized jobs at `GET /v2/ingestion/jobs` or `GET /v2/ingestion/jobs/{id}`. Workers renew a 60-second lease, retry eligible failures up to three attempts and reclaim expired jobs. The publication transaction checks lease ownership and records job completion together with the live index revision.
 
 Set `sync_interval_seconds` on a source to schedule bounded refreshes. The supported range is 60 to 86,400 seconds, and zero disables scheduling. Workers retain existing embeddings for unchanged content and remove deleted items from the visible revision. The source is still enumerated during refresh. Use the returned `bounded` flag to detect a snapshot at the configured item cap. Workers also prune retired collections after their grace period and completed job records after seven days. After an abrupt stop during upload, compare collections against the state's manifests and retirement records before deleting an orphan collection.
+
+## Backup and recovery
+
+Quiesce the API and workers with `docker compose --env-file .rag-platform/.env stop api worker`. Keep a copy of the operator configuration and source snapshots with the application-state and vector backups. The Redis cache can be repopulated. Keep credentials in a separate secret store and treat backups as sensitive.
+
+```sh
+docker compose --env-file .rag-platform/.env exec -T postgres pg_dump -U rag_state -d rag_state -Fc -f /tmp/rag-state.dump
+docker compose --env-file .rag-platform/.env cp postgres:/tmp/rag-state.dump .rag-platform/rag-state.dump
+docker compose --env-file .rag-platform/.env exec -T postgres createdb -U rag_state rag_restore_check
+docker compose --env-file .rag-platform/.env exec -T postgres pg_restore --exit-on-error -U rag_state -d rag_restore_check /tmp/rag-state.dump
+docker compose --env-file .rag-platform/.env exec -T postgres psql -U rag_state -d rag_restore_check -c 'SELECT version FROM rag_schema_versions ORDER BY version'
+```
+
+Take a storage snapshot of the stopped Qdrant volume or save its collection snapshots at the same application-state checkpoint. Restore to an isolated project first, compare manifest collection names with Qdrant, run an authenticated evidence query and verify audit, job and workspace state before using the restore. If vector storage is unavailable, restore PostgreSQL, start with fresh Qdrant storage and enqueue refreshes for the required sources. [Qdrant snapshots](https://qdrant.tech/documentation/concepts/snapshots/)
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Readiness returns 503 | Verify the state DSN and PostgreSQL health. The application must be able to apply migrations. |
+| Readiness is degraded | Check the named dependency. Verify Qdrant's URL and key or Redis cache connectivity. Direct and lexical retrieval remain available. |
+| An ingestion job stays queued | Check that a worker uses the API's state DSN, deployment namespace, source paths and embedding configuration. Inspect the job status and worker logs. |
+| An ingestion job retries | Read its diagnostic metadata. Verify upstream availability, model downloads and scope configuration. Source or grant changes require a new authorization decision. |
+| A source returns HTTP 404 | Check the user's current tenant and source grants. |
+| Model processing falls back | Check the configured provider, model ID and credentials. Inspect `planner`, `generation` and `diagnostics` in the response. |
+| Requests get 429 under load | Check the configured server and source capacity. Reduce per-client concurrency or size the deployment for the workload. |
