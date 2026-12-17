@@ -14,13 +14,15 @@ MAX_ITEMS = 1000
 BATCH = 32
 EMBEDDING_POLICY_VERSION = 2
 
-def fingerprint(source):
+def fingerprint(source, *, embeddings=True):
     # Include credential identity without storing credential text.
     settings = source.spec
     credentials = {k: hashlib.sha256(os.environ.get(v,"").encode()).hexdigest()
                    for k,v in settings.items() if k.endswith("_env") and isinstance(v,str)}
-    payload = [source.name, settings, credentials, os.getenv("RAG_EMBED_URL"), os.getenv("RAG_EMBED_MODEL")]
-    if settings.get("mask_model_pii"):
+    payload = [source.name, settings, credentials]
+    if embeddings:
+        payload.extend([os.getenv("RAG_EMBED_URL"), os.getenv("RAG_EMBED_MODEL")])
+    if embeddings and settings.get("mask_model_pii"):
         payload.append(EMBEDDING_POLICY_VERSION)
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 

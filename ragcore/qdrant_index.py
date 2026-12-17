@@ -54,7 +54,10 @@ class QdrantIndex:
             self.store.forget_collection(name)
 
     def status(self, source):
-        row = self.store.vector_manifest(self.scope_for(source))
+        return self._status(self.scope_for(source))
+
+    def _status(self, scope):
+        row = self.store.vector_manifest(scope)
         if row is None or row["built_at"] is None:
             return {"indexed": False, "built_at": None, "items": 0, "dimension": None}
         return {"indexed": True, "built_at": row["built_at"], "items": row["items"], "dimension": row["dimension"]}
@@ -62,8 +65,12 @@ class QdrantIndex:
     def publish(self, source, hits, guard=None, complete=None):
         require_embeddings(source)
         scope = self.scope_for(source)
-        prior = self.store.vector_manifest(scope)
         items = index_items(source, hits)
+        return self._publish(scope, items, lambda texts: cached_embeddings(scope, texts, self.cache),
+                             len(hits) >= MAX_ITEMS, guard, complete)
+
+    def _publish(self, scope, items, generate, bounded, guard=None, complete=None):
+        prior = self.store.vector_manifest(scope)
         ids = {key: str(UUID(hex=key[:32])) for key in items}
         previous = {}
         if prior and prior["collection"]:
@@ -78,8 +85,7 @@ class QdrantIndex:
         vectors = {key: previous[ident] for key, ident in ids.items() if ident in previous}
         for offset in range(0, len(new), BATCH):
             batch = new[offset:offset + BATCH]
-            inputs = [items[key][1] for key in batch]
-            vectors.update(zip(batch, cached_embeddings(scope, inputs, self.cache)))
+            vectors.update(zip(batch, generate([items[key][1] for key in batch])))
         dimensions = {len(vector) for vector in vectors.values()}
         if len(dimensions) > 1:
             raise ValueError("embedding dimensions changed; clear index before rebuilding")
@@ -99,7 +105,7 @@ class QdrantIndex:
                 raise
 
         # If the database response is lost, leave the collection intact. It may already be visible.
-        result = {"items": len(items), "embedded": len(new), "reused": len(items) - len(new), "bounded": len(hits) >= MAX_ITEMS}
+        result = {"items": len(items), "embedded": len(new), "reused": len(items) - len(new), "bounded": bounded}
         published = self.store.publish_vectors(scope, self.namespace, prior, {
             "revision": revision, "collection": name, "built_at": time.time(), "items": len(items),
             "dimension": dimension,
@@ -129,6 +135,10 @@ class QdrantIndex:
     def search(self, source, question, limit, modality=None):
         require_embeddings(source)
         scope = self.scope_for(source)
+        return self._search(source, scope, lambda: cached_embeddings(scope, [embedding_text(question, [source])], self.cache)[0],
+                            limit, float(source.spec.get("semantic_min_score", 0.2)), modality)
+
+    def _search(self, source, scope, generate, limit, threshold, modality=None):
         row = self.store.vector_manifest(scope)
         if row is None or row["built_at"] is None:
             raise ValueError("index not built")
@@ -136,11 +146,10 @@ class QdrantIndex:
             raise ValueError("index stale; refresh required")
         if not row["collection"]:
             return []
-        query = cached_embeddings(scope, [embedding_text(question, [source])], self.cache)[0]
+        query = generate()
         if len(query) != row["dimension"]:
             raise ValueError("embedding dimension mismatch")
-        body = {"query": query, "limit": limit, "with_payload": True,
-                "score_threshold": float(source.spec.get("semantic_min_score", 0.2))}
+        body = {"query": query, "limit": limit, "with_payload": True, "score_threshold": threshold}
         if modality:
             body["filter"] = {"must": [{"key": "modality", "match": {"value": modality}}]}
         result = self._request("POST", f"collections/{row['collection']}/points/query", json=body)
@@ -149,3 +158,18 @@ class QdrantIndex:
         if any(hit["source"] != source.name for hit in hits):
             raise ValueError("index returned evidence from a different source")
         return sorted(hits, key=lambda hit: (-hit["score"], hit["ref"]))
+
+    def _visual_scope(self, source):
+        return hashlib.sha256(f"{self.scope_for(source)}:clip-vit-b-32-v1".encode()).hexdigest()
+
+    def visual_status(self, source):
+        return self._status(self._visual_scope(source))
+
+    def publish_visual(self, source, items, encoder, bounded):
+        return self._publish(self._visual_scope(source), items, lambda images: [encoder.image(data) for data in images], bounded)
+
+    def search_visual(self, source, encoder, query, limit, reference=None):
+        def vector():
+            return encoder.image(source.image_bytes(reference)) if reference else encoder.query(query)
+        return self._search(source, self._visual_scope(source), vector, limit,
+                            float(source.spec.get("visual_min_score", 0.15)))

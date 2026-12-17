@@ -3,13 +3,33 @@ import hashlib
 import json
 import time
 from sqlalchemy import inspect,select,func
-from ragcore.connectors import SQLConnector,FileConnector
+from ragcore.connectors import APIConnector, SQLConnector, FileConnector
 
 def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,default=str,separators=(",",":")).encode()).hexdigest()
 
 def discover(source):
     if not isinstance(source,SQLConnector):
+        if isinstance(source, (APIConnector, FileConnector)):
+            hits = source.search("", 32)
+            fields = {}
+            modalities = {}
+            for hit in hits:
+                modality = hit["modality"]
+                modalities[modality] = modalities.get(modality, 0) + 1
+                if modality != "record":
+                    continue
+                try:
+                    record = json.loads(hit["text"])
+                except ValueError:
+                    continue
+                if isinstance(record, dict):
+                    for name, value in record.items():
+                        if name in fields or len(fields) < 128:
+                            fields.setdefault(name, set()).add(type(value).__name__)
+            return {"kind": source.describe()["kind"], "tables": {}, "foreign_keys": [],
+                    "sample_items": len(hits), "modalities": modalities,
+                    "record_fields": {name: sorted(types) for name, types in sorted(fields.items())}}
         return {"kind":source.describe()["kind"],"tables":{},"foreign_keys":[]}
     inspector=inspect(source.engine)
     tables={}
@@ -38,12 +58,12 @@ def inspect_health(source,index):
             with source.engine.connect() as c: c.execute(select(1)).scalar_one()
         elif isinstance(source,FileConnector):
             if not source.root.is_dir(): raise ValueError("unavailable")
-        else:
-            # No implicit remote fetch: connector-specific probes must be implemented.
+        elif not isinstance(source,APIConnector):
             return {"status":"not_probed","index":index.status(source)}
         schema=discover(source)
+        shape = {key: value for key, value in schema.items() if key not in {"sample_items", "modalities"}}
         return {"status":"ok","latency_ms":round((time.perf_counter()-start)*1000,2),
-                "schema_digest":digest(schema),"schema":schema,"index":index.status(source)}
+                "schema_digest":digest(shape),"schema":schema,"index":index.status(source)}
     except Exception:
         return {"status":"unavailable","latency_ms":round((time.perf_counter()-start)*1000,2)}
 

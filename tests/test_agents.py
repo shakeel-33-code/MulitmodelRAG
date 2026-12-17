@@ -1,6 +1,7 @@
 """Agent integration with deterministic provider doubles, not live inference."""
 import json
 import sqlite3
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from ragcore.app import create_app
@@ -81,3 +82,19 @@ def test_explicit_plan_bypasses_agent(setup,monkeypatch):
             "direct":PLAN["direct"]})
     assert r.status_code==200 and r.json()["planner"]=="explicit"
     assert calls==["RAG_LLM_MODEL"]
+
+
+def test_model_transport_failure_uses_local_retrieval(setup, monkeypatch):
+    calls = []
+
+    def unreachable(url, model, key, payload):
+        calls.append(model)
+        raise httpx.ConnectError("synthetic provider outage")
+
+    monkeypatch.setattr(models, "call_model", unreachable)
+    with TestClient(create_app(setup)) as client:
+        response = client.post("/v1/chat", headers=AUTH, json={"question": "Find the Lamp"})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["planner"] == "rules_fallback" and data["generation"] == "extractive" and data["partial"]
+    assert "Lamp" in data["answer"] and calls == ["RAG_PLANNER_MODEL"]

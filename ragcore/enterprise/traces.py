@@ -19,7 +19,10 @@ class TraceStore:
                   {k:d[k] for k in ("source","engine","status") if k in d}
                   for d in output.get("diagnostics",[])],
               "ranking":[{"source":h["source"],"modality":h["modality"],
-                          "fusion_score":h.get("fusion_score")} for h in output.get("evidence",[])]}
+                          "fusion_score":h.get("fusion_score"),"rerank_score":h.get("rerank_score")}
+                         for h in output.get("evidence",[])],
+              "evidence_digests":{h["id"]:{"source":h["source"],"digest":h["provenance"]["content_sha256"]}
+                                  for h in output.get("evidence",[]) if "provenance" in h}}
         if self.store is not None:
             self.store.put_trace(ident,tenant,owner,item,self.ttl)
             return

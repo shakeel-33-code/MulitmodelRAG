@@ -25,9 +25,10 @@ def call_model(url_env, model_env, key_env, payload):
     if not key and key_env == "RAG_LLM_KEY" and url == "https://api.groq.com/openai/v1/chat/completions":
         key = os.getenv("GROQ_API_KEY", "")
     timeout = max(1,min(180,float(os.getenv("RAG_MODEL_TIMEOUT","20"))))
+    headers = {"Authorization": "Bearer " + key} if key else {}
     with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
         response = client.post(url, json={"model": model, **payload},
-                               headers={"Authorization": "Bearer " + key})
+                               headers=headers)
         response.raise_for_status()
         return response.json()
 
@@ -61,11 +62,11 @@ def rerank(question, hits, sources=None):
     return [h for _, h in sorted(zip(scores, hits), key=lambda pair: -pair[0])]
 
 
-def synthesize(question, hits, sources):
+def synthesize(question, hits, sources, *, generate=True):
     extractive = "\n\n".join(f"[{h['id']}] {h['text'][:600]}" for h in hits)
     if not hits:
         return "No matching evidence found.", "extractive", None
-    if not os.getenv("RAG_LLM_URL"):
+    if not generate or not os.getenv("RAG_LLM_URL"):
         return extractive, "extractive", None
     if not all(sources[h["source"]].spec.get("allow_model_egress", False) for h in hits):
         return extractive, "extractive", "model_egress_disabled"

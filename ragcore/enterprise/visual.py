@@ -4,6 +4,7 @@ import hashlib
 import io
 import threading
 from PIL import Image
+from ragcore.connectors import FileConnector, evidence
 from ragcore.vector_index import unit
 class CLIP:
     def __init__(self):
@@ -33,30 +34,58 @@ class CLIP:
         with self.lock:
             self._load()
             return unit(next(iter(self.text.embed([text]))).tolist())
-def search(source,encoder,query,limit,reference=None):
+def require_visual(source):
     if not source.spec.get("allow_visual_index",False):
         raise PermissionError("visual indexing disabled")
-    from ragcore.connectors import FileConnector,evidence
     if not isinstance(source,FileConnector):
         raise ValueError("visual file connector required")
+
+def candidates(source):
+    items = {}
+    bounded = False
+    total_bytes = 0
+    for position, path in enumerate(source.root.rglob("*")):
+        if position >= 1000 or len(items) >= 128:
+            bounded = True
+            break
+        if path.is_symlink() or not path.is_file() or path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
+            continue
+        ref = str(path.relative_to(source.root))
+        data = source.image_bytes(ref)
+        total_bytes += len(data)
+        if total_bytes > 16 * 1024 * 1024:
+            bounded = True
+            break
+        ident = hashlib.sha256(ref.encode() + b"\0" + data).hexdigest()
+        hit = evidence(source.name, ref, "Visual similarity candidate.", "image_metadata", image_ref=ref)
+        items[ident] = (hit, data)
+    return items, bounded
+
+def publish(source, encoder, index):
+    require_visual(source)
+    items, bounded = candidates(source)
+    return index.publish_visual(source, items, encoder, bounded)
+
+def search(source,encoder,query,limit,reference=None,index=None):
+    require_visual(source)
+    if index is not None and hasattr(index, "visual_status"):
+        try:
+            status = index.visual_status(source)
+            if status["indexed"]:
+                hits = index.search_visual(source, encoder, query, limit, reference)
+                return {"evidence": hits, "indexed": status["items"], "method": "qdrant_clip"}
+        except Exception:
+            local = search(source, encoder, query, limit, reference)
+            return {**local, "warning": "visual_index_unavailable"}
     q=encoder.image(source.image_bytes(reference)) if reference else encoder.query(query)
     hits=[]
-    scanned=0
-    bounded=False
-    for i,p in enumerate(source.root.rglob("*")):
-        if i>=1000 or scanned>=128:
-            bounded=True
-            break
-        if p.is_symlink() or not p.is_file() or p.suffix.lower() not in {".png",".jpg",".jpeg",".webp"}:
-            continue
-        ref=str(p.relative_to(source.root))
-        vector=encoder.image(source.image_bytes(ref))
+    items, bounded = candidates(source)
+    for hit, data in items.values():
+        vector=encoder.image(data)
         if len(q)!=len(vector):
             raise ValueError("incompatible visual dimensions")
         score=sum(a*b for a,b in zip(q,vector))
-        scanned+=1
         if score>=float(source.spec.get("visual_min_score",0.15)):
-            hits.append(evidence(source.name,ref,"Visual similarity candidate; pixels indexed locally.",
-                                 "image_metadata",image_ref=ref,score=score))
+            hits.append({**hit, "score": score})
     hits.sort(key=lambda x:(-x["score"],x["ref"]))
-    return {"evidence":hits[:limit],"scanned":scanned,"bounded":bounded,"method":"local_clip"}
+    return {"evidence":hits[:limit],"scanned":len(items),"bounded":bounded,"method":"local_clip"}

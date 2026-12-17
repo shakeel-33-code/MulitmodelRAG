@@ -24,6 +24,7 @@ from .telemetry import trace_provider
 from .embedding_cache import cache_from_environment
 from .vector_index import index_from_environment
 from .platform_api import register
+from .reranking import LocalReranker
 from .enterprise.api import register_enterprise
 from .enterprise.traces import TraceStore
 from .enterprise.visual import CLIP
@@ -143,6 +144,8 @@ def create_app(config=None):
             state.index_lock = threading.Lock()
             state.traces = TraceStore(store=state.store)
             state.clip = CLIP()
+            reranker_model = os.getenv("RAG_LOCAL_RERANK_MODEL")
+            state.reranker = LocalReranker(reranker_model) if reranker_model else None
             state.schema_lock = threading.Lock()
             state.schema_digests = {}
             state.ready = True
@@ -151,7 +154,7 @@ def create_app(config=None):
             finally:
                 state.ready = False
 
-    app = FastAPI(title="MultiModelRAG", version="0.6.0", lifespan=lifespan)
+    app = FastAPI(title="MultiModelRAG", version="0.7.0", lifespan=lifespan)
     app.add_middleware(RequestEnvelope)
 
     def principal(request: Request, authorization: str = Header(default="")):

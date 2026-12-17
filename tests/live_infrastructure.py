@@ -5,16 +5,20 @@ import json
 import os
 import subprocess
 import sys
-from time import sleep
+from time import sleep, time
 from uuid import uuid4
 
 import httpx
 import pytest
 import redis
 from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
+from sqlalchemy import update
 
 from ragcore.app import create_app
 from ragcore.ingestion_jobs import IngestionQueue
+from ragcore.state import vector_manifests
+from ragcore.worker import Worker
 
 
 @pytest.fixture
@@ -113,6 +117,7 @@ def test_two_live_workers_recover_expired_lease_and_publish(tmp_path, monkeypatc
         root.mkdir()
         (root / "policy.txt").write_text(content, encoding="utf-8")
         config["sources"][name] = {"tenant": "a", "kind": "files", "root": str(root), "allow_model_egress": True}
+    config["sources"]["ops"]["sync_interval_seconds"] = 60
     path = tmp_path / "config.json"
     path.write_text(json.dumps(config), encoding="utf-8")
     monkeypatch.setenv("RAG_CONFIG", str(path))
@@ -154,3 +159,48 @@ def test_two_live_workers_recover_expired_lease_and_publish(tmp_path, monkeypatc
             "question": "How long do I have to return an item?", "mode": "semantic", "sources": ["returns"],
         }).json()
         assert answer["evidence"][0]["source"] == "returns" and "30 days" in answer["answer"] and not answer["partial"]
+
+        state = client.app.state
+        source = state.registry.current.sources["ops"]
+        with state.store.engine.begin() as connection:
+            connection.execute(update(vector_manifests).where(
+                vector_manifests.c.scope == state.index.scope_for(source),
+            ).values(built_at=time() - 65))
+        (tmp_path / "ops" / "policy.txt").write_text("Server maintenance moves to Saturday evening.", encoding="utf-8")
+        scheduler = Worker(state.jobs, state.index, path)
+        scheduler.maintenance()
+        scheduler.maintenance()
+        queued = [job for job in client.get("/v2/ingestion/jobs", headers=auth).json()["jobs"] if job["state"] == "queued"]
+        assert len(queued) == 1 and queued[0]["source"] == "ops"
+        assert scheduler.run_once()
+        result = client.get(f"/v2/ingestion/jobs/{queued[0]['id']}", headers=auth).json()
+        assert result["state"] == "succeeded" and result["result"]["embedded"] == 1, result
+        updated = client.post("/v1/chat", headers=auth, json={"mode": "semantic", "sources": ["ops"],
+                                                            "question": "When is server maintenance?"}).json()
+        assert "Saturday" in updated["answer"] and "Friday" not in updated["answer"], updated
+
+
+def test_live_persistent_clip_image_retrieval(tmp_path, monkeypatch, live_services):
+    token = uuid4().hex
+    monkeypatch.setenv("VISUAL_QA_TOKEN", token)
+    for name, color, shape in [("sample_a", "red", "rectangle"), ("sample_b", "blue", "ellipse")]:
+        image = Image.new("RGB", (192, 192), "white")
+        getattr(ImageDraw.Draw(image), shape)((36, 36, 156, 156), fill=color)
+        image.save(tmp_path / f"{name}.png")
+    config = {"users": {"reader": {"token_env": "VISUAL_QA_TOKEN", "sources": ["images"], "admin": True}},
+              "sources": {"images": {"kind": "files", "root": str(tmp_path), "allow_visual_index": True}}}
+    auth = {"Authorization": f"Bearer {token}"}
+    with TestClient(create_app(config)) as client:
+        result = client.post("/v2/visual/index/images", headers=auth)
+        assert result.status_code == 200 and result.json()["embedded"] == 2, result.text
+        assert client.post("/v2/visual/index/images", headers=auth).json()["reused"] == 2
+    with TestClient(create_app(config)) as client:
+        result = client.post("/v2/visual", headers=auth, json={"source": "images", "reference": "sample_a.png", "limit": 1})
+        assert result.json()["method"] == "qdrant_clip", result.text
+        assert result.json()["evidence"][0]["image_ref"] == "sample_a.png"
+        response = client.post("/v1/chat", headers=auth, json={"mode": "image", "limit": 1,
+                                                               "question": "a red square on a white background"})
+        abstract = response.json()
+        assert abstract["evidence"][0]["image_ref"] == "sample_a.png" and not abstract["partial"], abstract
+        assert abstract["evidence"][0]["provenance"]["index_built_at"] > 0
+        assert client.get("/images/images", headers=auth, params={"ref": "sample_a.png"}).content == (tmp_path / "sample_a.png").read_bytes()

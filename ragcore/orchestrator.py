@@ -59,9 +59,16 @@ def fuse(groups, limit, *, diversify=False):
         selected = [key for key in ranked if key in selected_set]
     return [dict(found[key][1], fusion_score=found[key][0]) for key in selected]
 
-def run_source(body, mode, source, index):
+def run_source(body, mode, source, index, clip=None):
     groups, diagnostics, analytics, records = [], [], [], []
     caps=set(source.describe().get("capabilities",[]))
+    if mode == "image" and clip is not None and source.spec.get("allow_visual_index") and hasattr(index, "visual_status"):
+        try:
+            if index.visual_status(source)["indexed"]:
+                hits = index.search_visual(source, clip, body.question, body.limit * 3)
+                return {"groups": [hits], "diagnostics": [], "analytics": [], "records": []}
+        except Exception:
+            diagnostics.append({"engine": "visual", "status": "index_unavailable"})
     direct_plan=body.direct.get(source.name)
     trend_plan=body.trend.get(source.name)
     if mode in {"direct","hybrid"}:
@@ -115,7 +122,7 @@ def run_source(body, mode, source, index):
             diagnostics.append({"engine":"lexical","status":"failed"})
     return {"groups":groups,"diagnostics":diagnostics,"analytics":analytics,"records":records}
 
-def respond(body, mode, results, sources):
+def respond(body, mode, results, sources, reranker=None, generate=True):
     groups, diagnostics, analytics, records = [], [], [], []
     for name,result in results.items():
         groups.extend(result["groups"])
@@ -123,9 +130,15 @@ def respond(body, mode, results, sources):
         records.extend(result["records"])
         diagnostics.extend({"source":name,**d} for d in result["diagnostics"])
     hits=fuse(groups, body.limit, diversify=(mode == "hybrid"))
+    if reranker is not None and hits and mode in {"semantic", "hybrid"}:
+        candidates = fuse(groups, min(body.limit * 3, 60), diversify=mode == "hybrid")
+        try:
+            hits = fuse([reranker.rank(body.question, candidates)], body.limit, diversify=mode == "hybrid")
+        except Exception:
+            diagnostics.append({"engine": "reranker", "status": "local_model_unavailable"})
     for i,h in enumerate(hits,1):
         h["id"]=f"E{i}"
-    answer, generation, warning=synthesize(body.question,hits,sources)
+    answer, generation, warning=synthesize(body.question,hits,sources,generate=generate)
     if warning:
         diagnostics.append({"engine":"generation","status":warning})
     return {"mode":mode,"answer":answer,"generation":generation,"evidence":hits,

@@ -76,8 +76,21 @@ Index("uq_rag_ingestion_active", ingestion_jobs.c.scope, unique=True,
       sqlite_where=active_ingestion, postgresql_where=active_ingestion)
 Index("ix_rag_ingestion_claim", ingestion_jobs.c.namespace, ingestion_jobs.c.state, ingestion_jobs.c.available_at)
 Index("ix_rag_ingestion_tenant", ingestion_jobs.c.namespace, ingestion_jobs.c.tenant, ingestion_jobs.c.created_at)
+workspace_records = Table(
+    "rag_workspace_records", metadata,
+    Column("kind", String(24), primary_key=True),
+    Column("id", String(64), primary_key=True),
+    Column("tenant", String(64), primary_key=True),
+    Column("owner", String(128), primary_key=True),
+    Column("revision", Integer, nullable=False),
+    Column("updated_at", Float, nullable=False),
+    Column("payload", JSON, nullable=False),
+)
+Index("ix_rag_workspace_owner", workspace_records.c.kind, workspace_records.c.tenant,
+      workspace_records.c.owner, workspace_records.c.updated_at)
 MIGRATIONS = (
     (1, (audit, traces, schema_observations)), (2, (vector_manifests, retired_collections)), (3, (ingestion_jobs,)),
+    (4, (workspace_records,)),
 )
 
 
@@ -202,3 +215,28 @@ class StateStore:
     def forget_collection(self, collection):
         with self.engine.begin() as connection:
             connection.execute(delete(retired_collections).where(retired_collections.c.collection == collection))
+
+    def records(self, kind, tenant, owner, *, ident=None, limit=1):
+        records = workspace_records
+        statement = select(records).where(records.c.kind == kind, records.c.tenant == tenant, records.c.owner == owner)
+        if ident is not None:
+            statement = statement.where(records.c.id == ident)
+        statement = statement.order_by(records.c.updated_at.desc(), records.c.id).limit(limit)
+        with self.engine.connect() as connection:
+            return [dict(row) for row in connection.execute(statement).mappings()]
+
+    def save_record(self, kind, ident, tenant, owner, payload, expected=None):
+        records = workspace_records
+        now = time.time()
+        if expected is None:
+            insert = postgres_insert if self.is_postgres else sqlite_insert
+            statement = insert(records).values(kind=kind, id=ident, tenant=tenant, owner=owner, revision=1,
+                                               updated_at=now, payload=payload).on_conflict_do_nothing()
+        else:
+            statement = update(records).where(records.c.kind == kind, records.c.id == ident, records.c.tenant == tenant,
+                                              records.c.owner == owner, records.c.revision == expected).values(
+                revision=expected + 1, updated_at=now, payload=payload,
+            )
+        with self.engine.begin() as connection:
+            row = connection.execute(statement.returning(records.c.revision)).scalar_one_or_none()
+        return {"id": ident, "revision": row, "updated_at": now, **payload} if row is not None else None

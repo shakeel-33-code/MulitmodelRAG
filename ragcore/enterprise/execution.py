@@ -1,5 +1,7 @@
 """Typed dependent query graph with bounded, approved cross-database joins."""
 from collections import defaultdict
+from decimal import Decimal
+import math
 from typing import Literal, Annotated
 from pydantic import Field, model_validator
 from ragcore.contracts import Contract, DirectPlan, TrendPlan
@@ -51,7 +53,9 @@ def key(value):
         return None
     if isinstance(value,bool):
         return (bool,value)
-    if isinstance(value,(int,float)):
+    if isinstance(value,(int,float,Decimal)):
+        if isinstance(value, float) and not math.isfinite(value) or isinstance(value, Decimal) and not value.is_finite():
+            raise ValueError("nonfinite join key")
         return ("number",value)
     if isinstance(value,str):
         return (str,value)

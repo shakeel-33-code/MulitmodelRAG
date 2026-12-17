@@ -50,6 +50,13 @@ class Connector(ABC):
     """Installed extensions implement this contract; extensions are trusted code."""
     def __init__(self, name, spec):
         self.name, self.spec = name, spec
+        aliases = spec.get("search_aliases", {})
+        if not isinstance(aliases, dict) or len(aliases) > 64 or any(
+            not isinstance(word, str) or not 1 <= len(word.strip()) <= 128
+            or not isinstance(expansion, str) or not 1 <= len(expansion.strip()) <= 128
+            for word, expansion in aliases.items()
+        ):
+            raise ValueError("invalid connector search aliases")
 
     @abstractmethod
     def describe(self): ...
