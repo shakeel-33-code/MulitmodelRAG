@@ -130,10 +130,10 @@ def create_app(config=None):
                 resources.callback(state.telemetry.shutdown)
             state.registry = Registry(read_config())
             resources.callback(lambda: state.registry.current.close())
-            cache = cache_from_environment()
-            if cache is not None:
-                resources.callback(cache.close)
-            state.index = index_from_environment(state.store, cache)
+            state.cache = cache_from_environment()
+            if state.cache is not None:
+                resources.callback(state.cache.close)
+            state.index = index_from_environment(state.store, state.cache)
             resources.callback(state.index.close)
             state.jobs = IngestionQueue(state.store, state.index.namespace) if os.getenv("RAG_QDRANT_URL") else None
             state.pool = ThreadPoolExecutor(max_workers=8)
@@ -195,6 +195,11 @@ def create_app(config=None):
                 probe()
             except Exception:
                 return {"status": "degraded", "vector_index": "unavailable"}
+        if state.cache is not None:
+            try:
+                state.cache.ping()
+            except Exception:
+                return {"status": "degraded", "embedding_cache": "unavailable"}
         return {"status": "ready"}
 
     @app.get("/sources")

@@ -24,6 +24,7 @@ def groq_environment(monkeypatch):
                         "RAG_LLM_MODEL": model, "RAG_PLANNER_MODEL": planner_model}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("RAG_LLM_KEY", raising=False)
+    monkeypatch.delenv("RAG_RESPONSE_OUTPUT", raising=False)
 
 
 def test_live_groq_natural_language(tmp_path, monkeypatch, groq_environment):
@@ -108,3 +109,22 @@ def test_live_groq_typed_cross_database_agent(tmp_path, monkeypatch, groq_enviro
     assert [step["kind"] for step in result["steps"]] == ["read", "read", "join"], result
     assert len(result["rows"]) == 1 and {"Ada", 63} <= set(result["rows"][0].values()), result
     assert "Ada" in result["answer"] and "63" in result["answer"] and "[E1]" in result["answer"], result
+
+
+def test_live_groq_corrects_and_verifies_document_answer(tmp_path, monkeypatch, groq_environment):
+    token = "live-review-synthetic-access-token"
+    for name, value in {"LIVE_REVIEW_TOKEN": token, "RAG_AGENT_ENABLED": "false",
+                        "RAG_CORRECT_ENABLED": "true", "RAG_VERIFY_ENABLED": "true"}.items():
+        monkeypatch.setenv(name, value)
+    (tmp_path / "handbook.txt").write_text("Paid time off is 18 days per year.", encoding="utf-8")
+    config = {"users": {"reader": {"token_env": "LIVE_REVIEW_TOKEN", "sources": ["docs"]}},
+              "sources": {"docs": {"kind": "files", "root": str(tmp_path), "allow_model_egress": True}}}
+    with TestClient(create_app(config)) as client:
+        response = client.post("/v1/chat", headers={"Authorization": f"Bearer {token}"}, json={
+            "question": "PTO allowance?", "mode": "hybrid", "sources": ["docs"],
+        })
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["correction"] == "retried" and result["generation"] == "generated" and not result["partial"], result
+    assert result["evidence"][0]["ref"].startswith("handbook.txt"), result
+    assert "18" in result["answer"] and "[E1]" in result["answer"], result

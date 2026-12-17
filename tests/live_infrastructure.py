@@ -81,8 +81,27 @@ def test_live_vector_publication_and_cache(tmp_path, monkeypatch, live_services)
         assert len(keys) >= 3 and all(0 < cache.ttl(item) <= 3600 for item in keys)
 
     with TestClient(create_app(config)) as client:
-        assert client.get("/v1/capabilities", headers=auth).json()["docs"]["semantic_index"]["dimension"] == 384
+        capabilities = client.get("/v1/capabilities", headers=auth).json()["docs"]["semantic_index"]
+        assert capabilities["dimension"] == 384
         assert client.post("/v1/chat", headers=auth, json=question).json()["evidence"][0]["ref"].startswith("returns.txt")
+        damaged = root / "invalid.json"
+        damaged.write_text("{unclosed", encoding="utf-8")
+        refresh = client.post("/v1/index/docs", headers=auth)
+        assert refresh.status_code == 502
+        assert client.get("/v1/capabilities", headers=auth).json()["docs"]["semantic_index"] == capabilities
+        answer = client.post("/v1/chat", headers=auth, json=question).json()
+        assert answer["evidence"][0]["ref"].startswith("returns.txt") and not answer["partial"], answer
+        damaged.unlink()
+
+    with monkeypatch.context() as outage:
+        outage.setenv("RAG_QDRANT_URL", "http://127.0.0.1:1")
+        with TestClient(create_app(config)) as client:
+            assert client.get("/ready").json() == {"status": "degraded", "vector_index": "unavailable"}
+            answer = client.post("/v1/chat", headers=auth, json={**question, "mode": "hybrid"}).json()
+            assert "thirty days" in answer["answer"] and answer["partial"], answer
+            assert {"source": "docs", "engine": "semantic", "status": "index_unavailable"} in answer["diagnostics"]
+
+    with TestClient(create_app(config)) as client:
         returns.unlink()
         response = client.post("/v1/index/docs", headers=auth)
         assert response.status_code == 200, response.text
@@ -91,6 +110,7 @@ def test_live_vector_publication_and_cache(tmp_path, monkeypatch, live_services)
     # Use a separate app with Redis unreachable to prove actual provider fallback.
     monkeypatch.setenv("RAG_REDIS_URL", "redis://127.0.0.1:1/0")
     with TestClient(create_app(config)) as client:
+        assert client.get("/ready").json() == {"status": "degraded", "embedding_cache": "unavailable"}
         question["question"] = "When is server maintenance scheduled?"
         result = client.post("/v1/chat", headers=auth, json=question).json()
         assert result["evidence"][0]["ref"].startswith("network.txt") and not result["partial"], result

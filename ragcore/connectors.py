@@ -13,7 +13,6 @@ from abc import ABC, abstractmethod
 from importlib.metadata import entry_points
 from pathlib import Path
 from time import monotonic
-from urllib.parse import urlsplit
 
 import httpx
 from PIL import Image
@@ -248,11 +247,11 @@ class APIConnector(Connector):
     def __init__(self, name, spec):
         super().__init__(name, spec)
         self.url = spec["url"]
-        u = urlsplit(self.url)
-        if (u.scheme != "https" or not u.hostname or u.username or u.password or u.fragment
-                or u.hostname not in spec.get("allowed_hosts", [])):
-            raise ValueError("operator-approved HTTPS host required")
         self.http_url = httpx.URL(self.url)
+        url = self.http_url
+        if (url.scheme != "https" or not url.host or url.userinfo or url.fragment
+                or url.host not in spec.get("allowed_hosts", [])):
+            raise ValueError("operator-approved HTTPS host required")
 
     def describe(self):
         return {"kind": "http_json", "capabilities": ["records"],

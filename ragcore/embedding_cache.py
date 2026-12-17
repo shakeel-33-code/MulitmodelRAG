@@ -25,6 +25,9 @@ class EmbeddingCache:
     def close(self):
         self.client.close()
 
+    def ping(self):
+        self.client.ping()
+
     def _keys(self, scope, texts):
         identity = hashlib.sha256(os.getenv("RAG_EMBED_KEY", "").encode()).hexdigest()
         return [f"rag:{self.namespace}:vector:v1:{scope}:{identity}:{hashlib.sha256(text.encode()).hexdigest()}"

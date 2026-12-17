@@ -4,6 +4,7 @@ Copy .env.example to .env, set a fresh GROQ_API_KEY and RAG_CONFIG, and run
 uvicorn ragcore.app:app --env-file .env --host 127.0.0.1 --port 8000.
 The key stays in the gitignored `.env`. The example uses `openai/gpt-oss-120b`
 for planning and answer generation. It accepts text input.
+Groq's GPT-OSS models use structured citation output by default. Set `RAG_RESPONSE_OUTPUT=text` to request the standard text format.
 The local FastEmbed provider requires requirements-open-data.txt.
 
 Enable allow_model_egress only for sources explicitly authorized to share schema,

@@ -54,7 +54,8 @@ def key(value):
     if isinstance(value,bool):
         return (bool,value)
     if isinstance(value,(int,float,Decimal)):
-        if isinstance(value, float) and not math.isfinite(value) or isinstance(value, Decimal) and not value.is_finite():
+        if ((isinstance(value, float) and not math.isfinite(value))
+                or (isinstance(value, Decimal) and not value.is_finite())):
             raise ValueError("nonfinite join key")
         return ("number",value)
     if isinstance(value,str):

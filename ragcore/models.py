@@ -12,6 +12,9 @@ from .agents.prompts import RESPONSE_AGENT_V1
 from .agents import verification
 from .enterprise.governance import embedding_text, evidence_payload, outbound_question
 
+GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_SCHEMA_MODELS = {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}
+
 
 def call_model(url_env, model_env, key_env, payload):
     url = os.environ[url_env]
@@ -22,7 +25,7 @@ def call_model(url_env, model_env, key_env, payload):
         from .local_embeddings import embedding_response
         return embedding_response(model, payload)
     key = os.getenv(key_env, "")
-    if not key and key_env == "RAG_LLM_KEY" and url == "https://api.groq.com/openai/v1/chat/completions":
+    if not key and key_env == "RAG_LLM_KEY" and url == GROQ_CHAT_URL:
         key = os.getenv("GROQ_API_KEY", "")
     timeout = max(1,min(180,float(os.getenv("RAG_MODEL_TIMEOUT","20"))))
     headers = {"Authorization": "Bearer " + key} if key else {}
@@ -65,7 +68,10 @@ def rerank(question, hits, sources=None):
 def grounded_payload(content, evidence):
     instructions = RESPONSE_AGENT_V1
     payload = {"temperature": 0, "max_tokens": 700}
-    if os.getenv("RAG_RESPONSE_OUTPUT") == "json_schema":
+    output = os.getenv("RAG_RESPONSE_OUTPUT")
+    if output is None and os.getenv("RAG_LLM_URL") == GROQ_CHAT_URL and os.getenv("RAG_LLM_MODEL") in GROQ_SCHEMA_MODELS:
+        output = "json_schema"
+    if output == "json_schema":
         instructions += ('\nReturn one JSON object with "answer" as text and "citations" as an array of the '
                          "citation strings copied from the evidence used in the answer.")
         payload["response_format"] = {"type": "json_schema", "json_schema": {"name": "grounded_answer", "schema": {

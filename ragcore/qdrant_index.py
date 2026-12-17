@@ -30,7 +30,7 @@ class QdrantIndex:
         self.http.close()
 
     def ping(self):
-        self.http.get("readyz").raise_for_status()
+        self._request("GET", "collections")
 
     def scope_for(self, source):
         return hashlib.sha256(f"{self.namespace}:{fingerprint(source)}".encode()).hexdigest()
