@@ -9,8 +9,8 @@ jobs:
       matrix:
         python: ['3.12', '3.13']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -r requirements-dev.txt
@@ -46,8 +46,8 @@ jobs:
       TEST_POSTGRES_URL: postgresql+psycopg://rag:ci-only@127.0.0.1:5432/rag_test
       TEST_MYSQL_URL: mysql+pymysql://rag:ci-only@127.0.0.1:3306/rag_test
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt
@@ -55,7 +55,7 @@ jobs:
   container:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker build -t multimodelrag:ci .
       - name: Verify running container
         shell: bash

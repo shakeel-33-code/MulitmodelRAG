@@ -23,8 +23,8 @@ jobs:
             exit 1
           fi
           echo 'Groq credential is configured; live authentication will be tested next.'
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt
