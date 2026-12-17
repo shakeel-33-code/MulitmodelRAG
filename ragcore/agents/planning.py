@@ -83,16 +83,32 @@ def validate_plan(plan,catalog,requested_mode):
         if not columns or not fields<=set(columns):
             raise ValueError("unauthorized trend fields")
 
+def provider_schema(catalog, mode):
+    schema = ExecutionPlan.model_json_schema()
+    properties = schema["properties"]
+    properties["sources"]["items"] = {"type": "string", "enum": sorted(catalog)}
+    if mode != "auto":
+        properties["mode"]["enum"] = [mode]
+    sql_sources = sorted(name for name, source in catalog.items() if source["kind"] == "sql")
+    for key, definition in (("direct", "DirectPlan"), ("trend", "TrendPlan")):
+        properties[key]["properties"] = {name: {"$ref": f"#/$defs/{definition}"} for name in sql_sources}
+        properties[key]["additionalProperties"] = False
+    return schema
+
+
 def plan_question(body,sources,index):
     catalog=catalog_for(sources,index)
     if not catalog or set(catalog)!=set(sources):
         # Do not silently omit private sources or send their schema to the model.
         raise PermissionError("agent planning requires source egress opt-in")
     outbound_question(body.question,sources.values())
+    structured = os.getenv("RAG_PLANNER_OUTPUT", "json_object") == "json_schema"
+    schema = provider_schema(catalog, body.mode) if structured else ExecutionPlan.model_json_schema()
+    response_format = {"type": "json_schema", "json_schema": {"name": "execution_plan", "schema": schema}} if structured else {"type": "json_object"}
     request={"question":body.question,"requested_mode":body.mode,
-             "catalog":catalog,"schema":ExecutionPlan.model_json_schema()}
+             "catalog":catalog,"schema":schema}
     result=models.call_model("RAG_LLM_URL","RAG_PLANNER_MODEL","RAG_LLM_KEY",{
-        "temperature":0,"max_tokens":1600,"response_format":{"type":"json_object"},
+        "temperature":0,"max_tokens":1600,"response_format":response_format,
         "messages":[{"role":"system","content":INTENT_PLANNER_V1},
                     {"role":"user","content":json.dumps(request,ensure_ascii=False)}]})
     plan=ExecutionPlan.model_validate_json(result["choices"][0]["message"]["content"])

@@ -2,7 +2,7 @@
 from pathlib import Path
 import os
 from fastapi import Depends,HTTPException,Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import Field
 from ragcore.contracts import Contract,TrendPlan
 from ragcore.structured import trend
@@ -36,7 +36,11 @@ class VisualRequest(Contract):
 def register_enterprise(app,principal,authorized,snapshot_factory,mutable_config):
     @app.get("/studio",response_class=HTMLResponse)
     def ui():
-        return Path(__file__).with_name("studio.html").read_text()
+        return Path(__file__).with_name("studio.html").read_text(encoding="utf-8")
+
+    @app.get("/studio.js", include_in_schema=False)
+    def studio_script():
+        return FileResponse(Path(__file__).with_name("studio.js"), media_type="text/javascript")
 
     @app.get("/v2/studio/templates")
     def list_templates(auth=Depends(principal)):
@@ -121,7 +125,10 @@ def register_enterprise(app,principal,authorized,snapshot_factory,mutable_config
 
     @app.get("/v2/traces/{ident}")
     def trace(ident:str,request:Request,auth=Depends(principal)):
-        result=request.app.state.traces.get(ident,auth[1][0],auth[1][1])
+        try:
+            result=request.app.state.traces.get(ident,auth[1][0],auth[1][1],request.state.tenant)
+        except Exception:
+            raise HTTPException(503,"Trace storage unavailable") from None
         if result is None: raise HTTPException(404,"Trace unavailable")
         return result
 
@@ -149,10 +156,29 @@ def register_enterprise(app,principal,authorized,snapshot_factory,mutable_config
         state=request.app.state
         if not state.slots.acquire(blocking=False): raise HTTPException(429,"Service busy")
         try:
-            return visual.search(src,state.clip,body.query,body.limit,body.reference)
+            return visual.search(src,state.clip,body.query,body.limit,body.reference,index=state.index)
         except PermissionError:
             raise HTTPException(403,"Visual indexing disabled") from None
         except Exception:
             raise HTTPException(502,"Visual search failed") from None
+        finally:
+            state.slots.release()
+
+    @app.post("/v2/visual/index/{source}")
+    def visual_index(source: str, request: Request, auth=Depends(principal)):
+        src = authorized(auth, source)
+        if not auth[1][2]:
+            raise HTTPException(403, "Administrator required")
+        state = request.app.state
+        if not hasattr(state.index, "publish_visual"):
+            raise HTTPException(503, "Persistent visual indexing requires Qdrant")
+        if not state.slots.acquire(blocking=False):
+            raise HTTPException(429, "Service busy")
+        try:
+            return visual.publish(src, state.clip, state.index)
+        except PermissionError:
+            raise HTTPException(403, "Visual indexing disabled") from None
+        except Exception:
+            raise HTTPException(502, "Visual index refresh failed") from None
         finally:
             state.slots.release()

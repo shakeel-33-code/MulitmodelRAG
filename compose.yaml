@@ -1,0 +1,82 @@
+name: multimodelrag
+
+x-runtime: &runtime
+  image: multimodelrag/local:0.7.0
+  build:
+    context: .
+    args:
+      INSTALL_LOCAL_MODELS: ${RAG_INSTALL_LOCAL_MODELS:-true}
+  user: ${RAG_CONTAINER_UID:-1000}:${RAG_CONTAINER_GID:-1000}
+  env_file: ${RAG_RUNTIME_ENV:-.rag-platform/.env}
+  environment:
+    RAG_CONFIG: /config/config.local.json
+    RAG_STATE_URL: ${RAG_STATE_URL:-postgresql+psycopg://rag_state:${RAG_POSTGRES_PASSWORD:?Run examples/compose_demo.py first}@postgres/rag_state}
+    RAG_QDRANT_URL: http://qdrant:6333
+    RAG_QDRANT_API_KEY: ${RAG_QDRANT_API_KEY:?Generate a Qdrant key}
+    RAG_REDIS_URL: redis://:${RAG_REDIS_PASSWORD:?Generate a Redis password}@redis:6379/0
+    RAG_EMBED_URL: ${RAG_EMBED_URL:-local://fastembed}
+    RAG_EMBED_MODEL: ${RAG_EMBED_MODEL:-BAAI/bge-small-en-v1.5}
+    RAG_STORAGE_NAMESPACE: ${RAG_STORAGE_NAMESPACE:-multimodelrag}
+  volumes:
+    - ${RAG_CONFIG_DIR:-./.rag-platform/config}:/config
+    - ${RAG_DATA_DIR:-./.rag-platform/data}:/workspace:ro
+    - models:/models
+  depends_on:
+    postgres:
+      condition: service_healthy
+    qdrant:
+      condition: service_started
+    redis:
+      condition: service_healthy
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+  init: true
+
+services:
+  api:
+    <<: *runtime
+    ports: ["127.0.0.1:${RAG_HTTP_PORT:-8000}:8000"]
+  worker:
+    <<: *runtime
+    command: ["python", "-m", "ragcore.worker"]
+    healthcheck:
+      disable: true
+    stop_grace_period: 45s
+  postgres:
+    image: postgres:16-alpine@sha256:79c06d285ed9186efbbc45c73413b3c3510c3c94ffede2f25d1e523f74d07f28
+    environment:
+      POSTGRES_USER: rag_state
+      POSTGRES_DB: rag_state
+      POSTGRES_PASSWORD: ${RAG_POSTGRES_PASSWORD:?Generate a PostgreSQL password}
+    volumes: ["state:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag_state -d rag_state"]
+      interval: 3s
+      timeout: 2s
+      retries: 25
+    restart: unless-stopped
+  qdrant:
+    image: qdrant/qdrant:v1.19.1@sha256:12364fe851b9f17356fc88189fc06d1b521262e04659ec7345975b00c9246a10
+    environment:
+      QDRANT__SERVICE__API_KEY: ${RAG_QDRANT_API_KEY:?Generate a Qdrant key}
+    volumes: ["vectors:/qdrant/storage"]
+    restart: unless-stopped
+  redis:
+    image: redis:7.2.11-alpine@sha256:1a34bdba051ecd8a58ec8a3cc460acef697a1605e918149cc53d920673c1a0a7
+    environment:
+      RAG_REDIS_PASSWORD: ${RAG_REDIS_PASSWORD:?Generate a Redis password}
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru", "--requirepass", "${RAG_REDIS_PASSWORD}"]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$RAG_REDIS_PASSWORD\" redis-cli ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 25
+    volumes: ["cache:/data"]
+    restart: unless-stopped
+
+volumes:
+  state:
+  vectors:
+  cache:
+  models:

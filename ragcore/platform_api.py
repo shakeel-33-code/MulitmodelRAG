@@ -1,8 +1,9 @@
 """Versioned retrieval routes. Reuses the existing authorization and snapshot lifecycle."""
-import threading
+import logging
 import os
 import time
 from concurrent.futures import wait
+import httpx
 from fastapi import Depends, HTTPException, Request
 from .contracts import Ask
 from .ingestion import scan
@@ -11,6 +12,8 @@ from .planner import select_mode
 from .agents.planning import enabled, plan_question
 from .agents.correction import reformulate
 from .enterprise.integrity import annotate
+
+log = logging.getLogger("uvicorn.error.ragcore.retrieval")
 
 def register(app, principal, authorized):
     @app.get("/v1/capabilities")
@@ -51,6 +54,8 @@ def register(app, principal, authorized):
         try:
             request.app.state.index.purge(src)
             return {"status":"cleared"}
+        except Exception:
+            raise HTTPException(502, "Index purge failed") from None
         finally:
             request.app.state.index_lock.release()
 
@@ -70,20 +75,26 @@ def register(app, principal, authorized):
         started = time.perf_counter()
         try:
             planner = "explicit" if body.direct or body.trend else "rules"
-            if enabled() and not body.direct and not body.trend:
+            if planner == "rules" and enabled() and not os.getenv("RAG_LLM_URL"):
+                planner = "rules_fallback"
+            if planner == "rules" and enabled():
+                plan = None
                 try:
                     plan = plan_question(body, {n: snap.sources[n] for n in names}, state.index)
                 except PermissionError:
                     raise HTTPException(403, "Model egress not approved for selected sources") from None
+                except (httpx.RequestError, httpx.HTTPStatusError):
+                    planner = "rules_fallback"
                 except Exception:
                     raise HTTPException(502, "LLM planner failed or returned an invalid plan") from None
-                if plan.clarification:
+                if plan is not None and plan.clarification:
                     return {"request_id":request.state.request_id,"mode":plan.mode,"planner":"llm",
                             "generation":"clarification","answer":plan.clarification,"evidence":[],
                             "records":[],"analytics":[],"diagnostics":[],"partial":False}
-                names = plan.sources
-                body = body.model_copy(update={"mode":plan.mode,"sources":names,"direct":plan.direct,"trend":plan.trend})
-                planner = "llm"
+                if plan is not None:
+                    names = plan.sources
+                    body = body.model_copy(update={"mode":plan.mode,"sources":names,"direct":plan.direct,"trend":plan.trend})
+                    planner = "llm"
             mode=select_mode(body)
             results={}
             futures={}
@@ -96,7 +107,7 @@ def register(app, principal, authorized):
                     continue
                 state.registry.acquire(snap)
                 try:
-                    f=state.pool.submit(run_source,body,mode,snap.sources[name],state.index)
+                    f=state.pool.submit(run_source,body,mode,snap.sources[name],state.index,state.clip)
                 except Exception:
                     state.registry.release(snap)
                     state.slots.release()
@@ -139,12 +150,19 @@ def register(app, principal, authorized):
                                 state.slots.release()
                 except Exception:
                     correction = "failed"
-            output=respond(body,mode,results,snap.sources)
+            output=respond(body,mode,results,snap.sources,state.reranker,generate=planner != "rules_fallback")
+            if planner == "rules_fallback":
+                output["diagnostics"].append({"engine": "planner", "status": "provider_unavailable"})
+                output["partial"] = True
             output["correction"]=correction
             output["request_id"]=request.state.request_id
             output["planner"]=planner
             annotate(output,state.index,snap.sources)
-            state.traces.put(request.state.request_id, auth[1][0], names, output, time.perf_counter()-started)
+            try:
+                state.traces.put(request.state.request_id, auth[1][0], names, output,
+                                 time.perf_counter()-started, request.state.tenant)
+            except Exception:
+                log.warning("trace storage unavailable for request %s", request.state.request_id)
             return output
         finally:
             state.requests.release()

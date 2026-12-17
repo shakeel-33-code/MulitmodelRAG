@@ -11,6 +11,8 @@ def mask(text):
     return text
 def protected(sources):
     return any(s.spec.get("mask_model_pii",False) for s in sources)
+def embedding_text(text, sources):
+    return mask(text) if protected(sources) else text
 def outbound_question(question,sources):
     if protected(sources) and mask(question)!=question:
         raise PermissionError("sensitive question; use explicit local execution")
@@ -19,6 +21,7 @@ def evidence_payload(hits,sources):
     result=[]
     for h in hits:
         row={k:h[k] for k in ("id","source","ref","text","modality")}
+        row["citation"]=f"[{h['id']}]"
         if sources[h["source"]].spec.get("mask_model_pii",False):
             row["text"]=mask(row["text"])
             row["ref"]=mask(row["ref"])

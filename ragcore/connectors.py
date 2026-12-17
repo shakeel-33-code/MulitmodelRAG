@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import csv
 import io
+import ipaddress
 import json
 import os
 import re
+import socket
 import sqlite3
 from abc import ABC, abstractmethod
 from importlib.metadata import entry_points
 from pathlib import Path
-from urllib.parse import urlsplit
+from time import monotonic
 
 import httpx
 from PIL import Image
@@ -47,6 +49,13 @@ class Connector(ABC):
     """Installed extensions implement this contract; extensions are trusted code."""
     def __init__(self, name, spec):
         self.name, self.spec = name, spec
+        aliases = spec.get("search_aliases", {})
+        if not isinstance(aliases, dict) or len(aliases) > 64 or any(
+            not isinstance(word, str) or not 1 <= len(word.strip()) <= 128
+            or not isinstance(expansion, str) or not 1 <= len(expansion.strip()) <= 128
+            for word, expansion in aliases.items()
+        ):
+            raise ValueError("invalid connector search aliases")
 
     @abstractmethod
     def describe(self): ...
@@ -75,9 +84,19 @@ class SQLConnector(Connector):
                 path.as_uri() + "?mode=ro", uri=True, timeout=3, check_same_thread=False),
                 pool_pre_ping=True)
         elif dialect in {"postgresql", "mysql"}:
-            # Use dedicated read-only credentials and database statement timeouts.
+            timeout_ms = spec.get("statement_timeout_ms", 10000)
+            if type(timeout_ms) is not int or not 100 <= timeout_ms <= 30000:
+                raise ValueError("statement_timeout_ms must be between 100 and 30000")
+            if dialect == "postgresql":
+                options = url.query.get("options", "")
+                connect_args = {"connect_timeout": 5, "options": (
+                    f"{options} -c default_transaction_read_only=on -c statement_timeout={timeout_ms} -c timezone=UTC"
+                ).strip()}
+            else:
+                connect_args = {"connect_timeout": 5, "read_timeout": 35, "write_timeout": 5,
+                                "init_command": f"SET SESSION transaction_read_only=1, max_execution_time={timeout_ms}"}
             self.engine = create_engine(url, pool_pre_ping=True, pool_size=3,
-                                        max_overflow=2, pool_timeout=3)
+                                        max_overflow=2, pool_timeout=3, connect_args=connect_args)
         else:
             raise ValueError("unsupported dialect; install an extension")
         self.metadata = MetaData()
@@ -228,9 +247,10 @@ class APIConnector(Connector):
     def __init__(self, name, spec):
         super().__init__(name, spec)
         self.url = spec["url"]
-        u = urlsplit(self.url)
-        if (u.scheme != "https" or not u.hostname or u.username or u.password or u.fragment
-                or u.hostname not in spec.get("allowed_hosts", [])):
+        self.http_url = httpx.URL(self.url)
+        url = self.http_url
+        if (url.scheme != "https" or not url.host or url.userinfo or url.fragment
+                or url.host not in spec.get("allowed_hosts", [])):
             raise ValueError("operator-approved HTTPS host required")
 
     def describe(self):
@@ -238,17 +258,20 @@ class APIConnector(Connector):
                 "coverage": "single bounded response"}
 
     def search(self, query, limit):
-        headers = {"Accept": "application/json"}
+        hostname = self.http_url.raw_host.decode("ascii")
+        addresses = public_addresses(hostname, self.http_url.port or 443)
+        headers = {"Accept": "application/json", "Host": self.http_url.netloc.decode("ascii")}
         if self.spec.get("token_env"):
             headers["Authorization"] = "Bearer " + os.environ[self.spec["token_env"]]
-        with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as c:
-            with c.stream("GET", self.url, headers=headers) as r:
-                r.raise_for_status()
-                data = bytearray()
-                for chunk in r.iter_bytes():
-                    data.extend(chunk)
-                    if len(data) > MAX_BYTES:
-                        raise ValueError("response too large")
+        with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
+            for address in addresses[:3]:
+                try:
+                    data = self._fetch(client, self.http_url.copy_with(host=address), hostname, headers)
+                    break
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    continue
+            else:
+                raise ValueError("approved API host unavailable")
         obj = json.loads(data)
         for key in self.spec.get("records_path", []):
             obj = obj[key]
@@ -256,6 +279,36 @@ class APIConnector(Connector):
             raise ValueError("JSON array required")
         return rank(query, [evidence(self.name, str(i), serialized(row), "record")
                             for i, row in enumerate(obj[:MAX_ROWS])], limit)
+
+    @staticmethod
+    def _fetch(client, target, hostname, headers):
+        deadline = monotonic() + 10
+        with client.stream("GET", target, headers=headers, extensions={"sni_hostname": hostname}) as response:
+            response.raise_for_status()
+            data = bytearray()
+            for chunk in response.iter_bytes():
+                if monotonic() > deadline:
+                    raise ValueError("response timed out")
+                if len(data) + len(chunk) > MAX_BYTES:
+                    raise ValueError("response too large")
+                data.extend(chunk)
+        return data
+
+
+def public_addresses(hostname, port):
+    addresses = {}
+    for _, _, _, _, sockaddr in socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM):
+        address = ipaddress.ip_address(sockaddr[0])
+        if isinstance(address, ipaddress.IPv6Address):
+            if address.sixtofour or address.teredo or address.is_site_local or address.scope_id:
+                raise ValueError("unsupported API destination address")
+            address = address.ipv4_mapped or address
+        if not address.is_global or address.is_multicast or address.is_reserved:
+            raise ValueError("public API destination required")
+        addresses[str(address)] = None
+    if not addresses:
+        raise ValueError("API host has no usable address")
+    return list(addresses)
 
 
 def build_sources(config):

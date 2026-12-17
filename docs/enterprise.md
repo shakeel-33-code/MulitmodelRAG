@@ -1,5 +1,7 @@
 # Enterprise extensions (v0.4)
 
+This page records the initial v0.4 interface. See the [v0.7 architecture](architecture.md) and [operations runbook](operations.md) for the current Studio and deployment.
+
 The studio at /studio activates operator-approved connector templates. Put a
 connector specification under connector_templates in the trusted operator JSON;
 the UI never accepts arbitrary credentials, filesystem paths or network endpoints.

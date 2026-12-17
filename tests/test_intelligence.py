@@ -68,6 +68,16 @@ def test_rewrite_and_original_question(config,monkeypatch):
         out=c.post("/v1/chat",headers=A,json={"question":"luminaire","mode":"hybrid","sources":["docs"]}).json()
     assert out["correction"]=="retried" and out["generation"]=="generated"
     assert out["evidence"]
+
+
+def test_alias_correction_with_no_model_egress(config, monkeypatch):
+    monkeypatch.setenv("RAG_CORRECT_ENABLED", "true")
+    monkeypatch.delenv("RAG_LLM_URL", raising=False)
+    config["sources"]["docs"].update(allow_model_egress=False, search_aliases={"luminaire": "desk lamp"})
+    with TestClient(create_app(config)) as client:
+        response = client.post("/v1/chat", headers=A, json={"question": "luminaire", "mode": "hybrid", "sources": ["docs"]})
+    assert response.status_code == 200, response.text
+    assert response.json()["correction"] == "retried" and "A desk lamp" in response.json()["answer"]
 def test_agent_workflow(config,monkeypatch):
     def fake(url,model,key,payload):
         if model=="RAG_PLANNER_MODEL":
