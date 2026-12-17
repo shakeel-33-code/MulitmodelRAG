@@ -43,8 +43,8 @@ class TrendPlan(Contract):
     operation: Literal["count", "sum", "avg", "min", "max"] = "count"
     metric: str | None = None
     grain: Literal["day", "week", "month"] = "day"
-    start: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
-    end: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    start: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    end: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
     filters: list[Filter] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")

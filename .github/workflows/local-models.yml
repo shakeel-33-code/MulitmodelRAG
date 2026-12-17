@@ -31,7 +31,7 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - name: Start local inference
         run: |
-          docker run -d --name rag-ollama -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          docker run -d --name rag-ollama -p 127.0.0.1:11434:11434 ollama/ollama:0.13.5@sha256:2c9595c555fd70a28363489ac03bd5bf9e7c5bdf2890373c3a830ffd7252ce6d
           for i in {1..60}; do
             if curl -fsS http://127.0.0.1:11434/api/tags; then break; fi
             sleep 2

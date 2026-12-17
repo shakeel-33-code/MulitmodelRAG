@@ -21,6 +21,7 @@ def evidence_payload(hits,sources):
     result=[]
     for h in hits:
         row={k:h[k] for k in ("id","source","ref","text","modality")}
+        row["citation"]=f"[{h['id']}]"
         if sources[h["source"]].spec.get("mask_model_pii",False):
             row["text"]=mask(row["text"])
             row["ref"]=mask(row["ref"])

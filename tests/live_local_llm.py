@@ -13,6 +13,8 @@ def test_local_model(tmp_path,monkeypatch):
     for k,v in {"LOCAL_DB":"sqlite:///"+str(db),"LOCAL_TOKEN":"a"*32,
                 "RAG_AGENT_ENABLED":"true","RAG_LLM_URL":url,
                 "RAG_LLM_MODEL":model,"RAG_PLANNER_MODEL":model,
+                "RAG_PLANNER_OUTPUT":"json_schema",
+                "RAG_RESPONSE_OUTPUT":"json_schema",
                 "RAG_MODEL_TIMEOUT":"150"}.items():monkeypatch.setenv(k,v)
     monkeypatch.delenv("RAG_LLM_KEY", raising=False)
     cfg={"users":{"a":{"token_env":"LOCAL_TOKEN","sources":["db"]}},

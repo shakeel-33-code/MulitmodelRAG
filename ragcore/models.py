@@ -62,6 +62,36 @@ def rerank(question, hits, sources=None):
     return [h for _, h in sorted(zip(scores, hits), key=lambda pair: -pair[0])]
 
 
+def grounded_payload(content, evidence):
+    instructions = RESPONSE_AGENT_V1
+    payload = {"temperature": 0, "max_tokens": 700}
+    if os.getenv("RAG_RESPONSE_OUTPUT") == "json_schema":
+        instructions += ('\nReturn one JSON object with "answer" as text and "citations" as an array of the '
+                         "citation strings copied from the evidence used in the answer.")
+        payload["response_format"] = {"type": "json_schema", "json_schema": {"name": "grounded_answer", "schema": {
+            "type": "object", "additionalProperties": False,
+            "properties": {"answer": {"type": "string"}, "citations": {
+                "type": "array", "minItems": 1, "maxItems": len(evidence),
+                "items": {"type": "string", "enum": [row["citation"] for row in evidence]},
+            }}, "required": ["answer", "citations"],
+        }}}
+    payload["messages"] = [{"role": "system", "content": instructions}, {"role": "user", "content": content}]
+    return payload
+
+
+def read_grounded_answer(result, evidence, structured):
+    content = result["choices"][0]["message"]["content"]
+    if not structured:
+        return content
+    data = json.loads(content)
+    answer, cited = data["answer"], data["citations"]
+    allowed = {row["citation"] for row in evidence}
+    if not isinstance(answer, str) or not answer.strip() or not isinstance(cited, list) or not cited or not set(cited) <= allowed:
+        raise ValueError("invalid structured answer citations")
+    missing = [citation for citation in dict.fromkeys(cited) if citation not in answer]
+    return answer + ("\n\n" + " ".join(missing) if missing else "")
+
+
 def synthesize(question, hits, sources, *, generate=True):
     extractive = "\n\n".join(f"[{h['id']}] {h['text'][:600]}" for h in hits)
     if not hits:
@@ -80,11 +110,9 @@ def synthesize(question, hits, sources, *, generate=True):
                 data = base64.b64encode(source.image_bytes(h["image_ref"])).decode()
                 content.extend([{"type": "text", "text": f"Image for {h['id']}"},
                                 {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + data}}])
-        result = call_model("RAG_LLM_URL", "RAG_LLM_MODEL", "RAG_LLM_KEY",
-                            {"temperature": 0, "max_tokens": 700, "messages": [
-                                {"role": "system", "content": RESPONSE_AGENT_V1},
-                                {"role": "user", "content": content if len(content)>1 else content[0]["text"]}]})
-        answer = result["choices"][0]["message"]["content"]
+        request = grounded_payload(content if len(content) > 1 else content[0]["text"], payload)
+        result = call_model("RAG_LLM_URL", "RAG_LLM_MODEL", "RAG_LLM_KEY", request)
+        answer = read_grounded_answer(result, payload, structured="response_format" in request)
         answer = re.sub(r"【(E[0-9]+)】", r"[\1]", answer)
         answer = re.sub(r"\[Evidence: (E[0-9]+)\]", r"[\1]", answer)
         ids = re.findall(r"\[(E\d+)\]", answer)

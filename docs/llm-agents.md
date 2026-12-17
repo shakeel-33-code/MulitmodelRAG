@@ -26,3 +26,7 @@ and uses synthetic inventory data. Set `GROQ_TEST_MODEL` to try another Groq mod
 Set a repository Actions secret named GROQ_API_KEY, then manually run the Groq live
 qualification workflow. Do not run with company or private data. A successful smoke
 test is not a 50-question autonomous benchmark.
+
+## Local Ollama
+
+Use the Ollama OpenAI-compatible chat URL and a locally available model ID. For Qwen2.5 3B, set `RAG_PLANNER_OUTPUT=json_schema` to constrain plan shape and `RAG_RESPONSE_OUTPUT=json_schema` to have the model select its supporting evidence citations. Application validation still checks all source identifiers, tables, columns, operations and citations. Run `python -m pytest -q tests/live_local_llm.py` against the configured server. Set `OLLAMA_TEST_URL` and `OLLAMA_TEST_MODEL` to override the test defaults. [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
