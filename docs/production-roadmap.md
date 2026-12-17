@@ -33,10 +33,16 @@ The evaluation baseline covers 50 public-data questions, one image and a limited
 ## Execution checklist
 
 - [x] Audit history, architecture, configuration, capabilities, tests and CI. Record the working-tree baseline and keep changes on `enterprise/platform-readiness`.
-- [ ] Harden ingress, connector egress and privacy. Establish durable state, readiness and structured telemetry. Validate authorization and failure paths before using shared infrastructure.
+- [x] Harden ingress, connector egress and privacy. Establish durable state, readiness and structured telemetry. Validate authorization and failure paths before using shared infrastructure.
 - [ ] Implement persistent vector storage, incremental sync, distributed ingestion and Redis caching. Run against isolated PostgreSQL, Qdrant and Redis. Prove restart, retry and cache degradation behavior.
 - [ ] Extend retrieval, local ranking, visual indexing, relationship intelligence, agent workflows and verification. Qualify deterministic and optional model paths separately.
 - [ ] Deliver persistent management workflows, conversational BI, evaluation and browser QA. Run an independently judged benchmark of at least 200 questions.
 - [ ] Qualify Compose deployment, migrations, backup and restore, CI security checks and concurrent/failure workloads. Update the release report with commands, results and limitations.
 
 For each change record the plan, implementation, review findings, validation and remediation, regression run and documentation. A checked phase requires its actual dependencies and acceptance checks. Report missing prerequisites and incomplete capabilities explicitly.
+
+## Phase 1 verification
+
+Ingress rejects declared and streamed over-limit bodies. The HTTPS adapter binds its validated public target to the socket while preserving TLS hostname verification. PostgreSQL and MySQL source sessions reject writes with their respective read-only errors. Model-bound embeddings honor source masking and invalidate protected index scopes created under the previous policy. The app tracks metadata-only traces, schema drift and tenant-scoped audit events in SQLite or PostgreSQL. `/ready` checks the configured state database, `/health` reports liveness, and the OTLP test sends real protobuf spans over HTTP.
+
+The first PostgreSQL persistence regression run exposed an incorrect interpretation of the driver's insert row count. The schema observation write now uses `RETURNING` to distinguish first observations. The subsequent full regression passed all 64 cases with both SQL services enabled, including SQLite and PostgreSQL restart/audit coverage and OTLP export. A separate public-data run passed 7 acceptance checks and the existing 50 questions with real FastEmbed and the live USGS HTTPS connector. This is the pre-Qdrant baseline.

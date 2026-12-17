@@ -121,7 +121,10 @@ def register_enterprise(app,principal,authorized,snapshot_factory,mutable_config
 
     @app.get("/v2/traces/{ident}")
     def trace(ident:str,request:Request,auth=Depends(principal)):
-        result=request.app.state.traces.get(ident,auth[1][0],auth[1][1])
+        try:
+            result=request.app.state.traces.get(ident,auth[1][0],auth[1][1],request.state.tenant)
+        except Exception:
+            raise HTTPException(503,"Trace storage unavailable") from None
         if result is None: raise HTTPException(404,"Trace unavailable")
         return result
 

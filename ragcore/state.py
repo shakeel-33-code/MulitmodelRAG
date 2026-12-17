@@ -1,0 +1,122 @@
+"""Versioned application state. Source databases remain read-only."""
+
+import time
+
+from sqlalchemy import JSON, Column, Float, Index, Integer, MetaData, String, Table, create_engine, delete, select, update
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine import make_url
+
+metadata = MetaData()
+versions = Table("rag_schema_versions", metadata, Column("version", Integer, primary_key=True))
+audit = Table(
+    "rag_audit", metadata,
+    Column("request_id", String(32), primary_key=True),
+    Column("at", Float, nullable=False, index=True),
+    Column("tenant", String(64)),
+    Column("actor", String(128)),
+    Column("method", String(16), nullable=False),
+    Column("route", String(160), nullable=False),
+    Column("status", Integer, nullable=False),
+    Column("elapsed_ms", Float, nullable=False),
+)
+Index("ix_rag_audit_tenant_at", audit.c.tenant, audit.c.at)
+traces = Table(
+    "rag_traces", metadata,
+    Column("request_id", String(32), primary_key=True),
+    Column("tenant", String(64), nullable=False),
+    Column("actor", String(128), nullable=False),
+    Column("expires_at", Float, nullable=False, index=True),
+    Column("payload", JSON, nullable=False),
+)
+schema_observations = Table(
+    "rag_schema_observations", metadata,
+    Column("source_scope", String(64), primary_key=True),
+    Column("digest", String(64), nullable=False),
+)
+MIGRATIONS = ((1, (audit, traces, schema_observations)),)
+
+
+class StateStore:
+    def __init__(self, url: str):
+        parsed = make_url(url)
+        dialect = parsed.get_backend_name()
+        if dialect == "sqlite":
+            if not parsed.database or parsed.database == ":memory:" or parsed.query.get("mode") == "memory":
+                raise ValueError("RAG_STATE_URL requires a persistent SQLite file")
+            connect_args = {"timeout": 5}
+        elif dialect == "postgresql":
+            connect_args = {"connect_timeout": 3, "options": "-c statement_timeout=5000"}
+        else:
+            raise ValueError("RAG_STATE_URL must point to SQLite or PostgreSQL")
+        self.engine = create_engine(url, pool_pre_ping=True, pool_timeout=3, connect_args=connect_args)
+        self.is_postgres = dialect == "postgresql"
+        self._last_prune = 0.0
+        try:
+            self.migrate()
+        except Exception:
+            self.close()
+            raise
+
+    def migrate(self):
+        with self.engine.begin() as connection:
+            if self.is_postgres:
+                connection.exec_driver_sql("SELECT pg_advisory_xact_lock(1772068841)")
+            else:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            versions.create(connection, checkfirst=True)
+            installed = set(connection.scalars(select(versions.c.version)))
+            supported = {version for version, _ in MIGRATIONS}
+            if installed - supported:
+                raise ValueError("State schema is newer than this application")
+            for version, tables in MIGRATIONS:
+                if version in installed:
+                    continue
+                metadata.create_all(connection, tables=tables)
+                connection.execute(versions.insert().values(version=version))
+
+    def ping(self):
+        with self.engine.connect() as connection:
+            connection.execute(select(1)).scalar_one()
+
+    def close(self):
+        self.engine.dispose()
+
+    def record_audit(self, event):
+        now = time.time()
+        with self.engine.begin() as connection:
+            connection.execute(audit.insert().values(at=now, **event))
+            if now - self._last_prune >= 3600:
+                connection.execute(delete(audit).where(audit.c.at < now - 30 * 86400))
+                connection.execute(delete(traces).where(traces.c.expires_at < now))
+                self._last_prune = now
+
+    def recent_audit(self, tenant, limit):
+        query = select(audit).where(audit.c.tenant == tenant).order_by(audit.c.at.desc(), audit.c.request_id).limit(limit)
+        with self.engine.connect() as connection:
+            return [dict(row) for row in connection.execute(query).mappings()]
+
+    def put_trace(self, ident, tenant, actor, payload, ttl):
+        with self.engine.begin() as connection:
+            connection.execute(traces.insert().values(request_id=ident, tenant=tenant, actor=actor,
+                                                       payload=payload, expires_at=time.time() + ttl))
+
+    def get_trace(self, ident, tenant, actor):
+        with self.engine.connect() as connection:
+            return connection.scalar(select(traces.c.payload).where(
+                traces.c.request_id == ident, traces.c.tenant == tenant, traces.c.actor == actor,
+                traces.c.expires_at >= time.time(),
+            ))
+
+    def observe_schema(self, scope, digest):
+        insert = postgres_insert if self.is_postgres else sqlite_insert
+        first = insert(schema_observations).values(source_scope=scope, digest=digest)
+        with self.engine.begin() as connection:
+            statement = first.on_conflict_do_nothing(index_elements=[schema_observations.c.source_scope])
+            if connection.scalar(statement.returning(schema_observations.c.digest)) is not None:
+                return None
+            key = schema_observations.c.source_scope == scope
+            previous = connection.scalar(select(schema_observations.c.digest).where(key).with_for_update())
+            if previous != digest:
+                connection.execute(update(schema_observations).where(key).values(digest=digest))
+            return previous != digest

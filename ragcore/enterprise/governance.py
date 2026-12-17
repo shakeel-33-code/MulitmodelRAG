@@ -11,6 +11,8 @@ def mask(text):
     return text
 def protected(sources):
     return any(s.spec.get("mask_model_pii",False) for s in sources)
+def embedding_text(text, sources):
+    return mask(text) if protected(sources) else text
 def outbound_question(question,sources):
     if protected(sources) and mask(question)!=question:
         raise PermissionError("sensitive question; use explicit local execution")

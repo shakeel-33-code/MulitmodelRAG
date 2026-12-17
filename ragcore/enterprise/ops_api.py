@@ -1,6 +1,6 @@
 """LLM-independent intelligence API using existing authorization and admission."""
 from typing import Literal
-from fastapi import Depends,HTTPException,Request
+from fastapi import Depends,HTTPException,Query,Request
 from pydantic import Field
 from ragcore.contracts import Contract,DirectPlan,TrendPlan
 from ragcore.structured import trend
@@ -40,6 +40,10 @@ def register_ops(app,principal,authorized):
         if "schema_digest" in out:
             from ragcore.vector_index import fingerprint
             key=fingerprint(src)
+            store=request.app.state.store
+            if store is not None:
+                out["schema_changed"]=limited(request,lambda:store.observe_schema(key,out["schema_digest"]))
+                return out
             with request.app.state.schema_lock:
                 seen=request.app.state.schema_digests
                 prior=seen.get(key)
@@ -66,3 +70,12 @@ def register_ops(app,principal,authorized):
     @app.post("/v2/evaluate")
     def metrics(body:EvalRequest,auth=Depends(principal)):
         return evaluate(body.expected,body.actual,body.k)
+
+    @app.get("/v2/audit")
+    def recent_audit(request: Request, limit: int = Query(50, ge=1, le=200), auth=Depends(principal)):
+        if not auth[1][2]:
+            raise HTTPException(403, "Administrator required")
+        store = request.app.state.store
+        if store is None:
+            raise HTTPException(503, "Audit storage is disabled")
+        return {"events": limited(request, lambda: store.recent_audit(request.state.tenant, limit))}

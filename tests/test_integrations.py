@@ -1,9 +1,11 @@
 import os
+import socket
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
 
 from ragcore.app import create_app
 from ragcore.connectors import APIConnector
@@ -31,6 +33,13 @@ def test_live_sql(env, monkeypatch):
                                   "tables": {"rag_ci_products": ["name", "price"]}}}}
         with TestClient(create_app(cfg)) as c:
             auth = {"Authorization": "Bearer integration-token-not-a-real-secret"}
+            with c.app.state.registry.current.sources["db"].engine.connect() as read_only:
+                with pytest.raises(DBAPIError) as denied:
+                    read_only.execute(text("INSERT INTO rag_ci_products VALUES ('Rejected', 1, '')"))
+                if env == "TEST_POSTGRES_URL":
+                    assert denied.value.orig.sqlstate == "25006"
+                else:
+                    assert denied.value.orig.args[0] == 1792
             r = c.post("/chat", headers=auth, json={"question": "Notebook"})
             assert r.status_code == 200 and r.json()["evidence"]
             assert "Notebook" in r.json()["answer"] and "restricted" not in r.text
@@ -44,8 +53,13 @@ def test_live_sql(env, monkeypatch):
 
 
 def test_http_connector(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443)),
+    ])
     def handler(request):
-        assert request.url.host == "api.example.test"
+        assert request.url.host == "8.8.8.8"
+        assert request.headers["Host"] == "api.example.test"
+        assert request.extensions["sni_hostname"] == "api.example.test"
         assert request.headers["Authorization"] == "Bearer synthetic-token"
         return httpx.Response(200, json={"items": [{"name":"Notebook", "qty":3}]})
     client_class = httpx.Client
@@ -61,6 +75,20 @@ def test_http_rejects_unapproved_host():
     with pytest.raises(ValueError):
         APIConnector("inventory", {"url":"https://other.example.test/items",
                                   "allowed_hosts":["api.example.test"]})
+
+
+@pytest.mark.parametrize("unsafe", ["127.0.0.1", "10.20.30.40", "224.0.0.1", "::ffff:127.0.0.1"])
+def test_http_rejects_nonpublic_resolution_before_transport(monkeypatch, unsafe):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", (unsafe, 443)),
+    ])
+    def forbidden(*args, **kwargs):
+        pytest.fail("HTTP transport must not be opened for an unsafe resolution")
+    monkeypatch.setattr(httpx, "Client", forbidden)
+    connector = APIConnector("test", {"url": "https://api.example.test", "allowed_hosts": ["api.example.test"]})
+    with pytest.raises(ValueError, match="public API destination"):
+        connector.search("test", 1)
 
 
 def test_embedding_ranking(monkeypatch):

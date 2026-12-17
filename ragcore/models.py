@@ -10,7 +10,7 @@ import httpx
 from .connectors import FileConnector
 from .agents.prompts import RESPONSE_AGENT_V1
 from .agents import verification
-from .enterprise.governance import evidence_payload, outbound_question, protected
+from .enterprise.governance import embedding_text, evidence_payload, outbound_question
 
 
 def call_model(url_env, model_env, key_env, payload):
@@ -32,9 +32,15 @@ def call_model(url_env, model_env, key_env, payload):
         return response.json()
 
 
-def rerank(question, hits):
+def rerank(question, hits, sources=None):
     """Provider embeddings over bounded candidates; not a persistent vector index."""
-    texts = [question] + [h["text"][:1500] for h in hits]
+    if sources is None:
+        texts = [question] + [h["text"][:1500] for h in hits]
+    else:
+        selected = [sources[hit["source"]] for hit in hits]
+        texts = [embedding_text(question, selected)] + [
+            embedding_text(hit["text"], [source])[:1500] for hit, source in zip(hits, selected)
+        ]
     result = call_model("RAG_EMBED_URL", "RAG_EMBED_MODEL", "RAG_EMBED_KEY", {"input": texts})
     entries = sorted(result["data"], key=lambda x: x["index"])
     if [x["index"] for x in entries] != list(range(len(texts))):

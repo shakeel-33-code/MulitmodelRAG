@@ -8,9 +8,11 @@ import sqlite3
 import threading
 import time
 from . import models
+from .enterprise.governance import embedding_text
 
 MAX_ITEMS = 1000
 BATCH = 32
+EMBEDDING_POLICY_VERSION = 2
 
 def fingerprint(source):
     # Include credential identity without storing credential text.
@@ -18,6 +20,8 @@ def fingerprint(source):
     credentials = {k: hashlib.sha256(os.environ.get(v,"").encode()).hexdigest()
                    for k,v in settings.items() if k.endswith("_env") and isinstance(v,str)}
     payload = [source.name, settings, credentials, os.getenv("RAG_EMBED_URL"), os.getenv("RAG_EMBED_MODEL")]
+    if settings.get("mask_model_pii"):
+        payload.append(EMBEDDING_POLICY_VERSION)
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 def unit(vector):
@@ -71,7 +75,7 @@ class DenseIndex:
                 raise ValueError("source identity mismatch")
             payload = json.dumps(safe, ensure_ascii=False, sort_keys=True)
             key = hashlib.sha256(payload.encode()).hexdigest()
-            unique[key] = (payload, safe["text"][:4000])
+            unique[key] = (payload, embedding_text(safe["text"], [source])[:4000])
         with self.lock:
             cached = {key:json.loads(vector) for key,vector in self.db.execute(
                 "SELECT item,vector FROM vectors WHERE scope=?", (scope,))}
@@ -111,7 +115,7 @@ class DenseIndex:
             rows = self.db.execute("SELECT payload,vector FROM vectors WHERE scope=?", (scope,)).fetchall()
         if not rows:
             return []
-        q = embed([question])[0]
+        q = embed([embedding_text(question, [source])])[0]
         if len(q)!=generation[1]:
             raise ValueError("embedding dimension mismatch")
         hits=[]

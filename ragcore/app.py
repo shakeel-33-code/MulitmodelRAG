@@ -6,9 +6,8 @@ import json
 import logging
 import os
 import threading
-import uuid
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -17,12 +16,15 @@ from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from .connectors import build_sources, SQLConnector, FileConnector
 from .models import rerank, synthesize
+from .http import RequestEnvelope
+from .state import StateStore
+from .telemetry import trace_provider
 from .vector_index import DenseIndex
 from .platform_api import register
 from .enterprise.api import register_enterprise
 from .enterprise.traces import TraceStore
 from .enterprise.visual import CLIP
-from .enterprise.tenant import validate as validate_tenants, may_reload
+from .enterprise.tenant import validate as validate_tenants, may_reload, tenant
 from .enterprise.ops_api import register_ops
 
 log = logging.getLogger("ragcore")
@@ -113,36 +115,37 @@ def create_app(config=None):
 
     @asynccontextmanager
     async def lifespan(app):
-        app.state.registry = Registry(read_config())
-        app.state.pool = ThreadPoolExecutor(max_workers=8)
-        app.state.slots = threading.BoundedSemaphore(8)
-        app.state.requests = threading.BoundedSemaphore(8)
-        app.state.reload = threading.Lock()
-        app.state.index_lock = threading.Lock()
-        app.state.traces = TraceStore()
-        app.state.clip = CLIP()
-        app.state.schema_lock = threading.Lock()
-        app.state.schema_digests = {}
-        app.state.index = DenseIndex(os.getenv("RAG_INDEX_PATH", ":memory:"))
-        try:
-            yield
-        finally:
-            app.state.pool.shutdown(wait=True, cancel_futures=True)
-            app.state.registry.current.close()
-            app.state.index.close()
+        state = app.state
+        with ExitStack() as resources:
+            state_url = os.getenv("RAG_STATE_URL")
+            state.store = StateStore(state_url) if state_url else None
+            if state.store is not None:
+                resources.callback(state.store.close)
+            state.telemetry = trace_provider()
+            if state.telemetry is not None:
+                resources.callback(state.telemetry.shutdown)
+            state.registry = Registry(read_config())
+            resources.callback(lambda: state.registry.current.close())
+            state.index = DenseIndex(os.getenv("RAG_INDEX_PATH", ":memory:"))
+            resources.callback(state.index.close)
+            state.pool = ThreadPoolExecutor(max_workers=8)
+            resources.callback(state.pool.shutdown, wait=True, cancel_futures=True)
+            state.slots = threading.BoundedSemaphore(8)
+            state.requests = threading.BoundedSemaphore(8)
+            state.reload = threading.Lock()
+            state.index_lock = threading.Lock()
+            state.traces = TraceStore(store=state.store)
+            state.clip = CLIP()
+            state.schema_lock = threading.Lock()
+            state.schema_digests = {}
+            state.ready = True
+            try:
+                yield
+            finally:
+                state.ready = False
 
     app = FastAPI(title="MultiModelRAG", version="0.6.0", lifespan=lifespan)
-
-    @app.middleware("http")
-    async def headers(request, call_next):
-        request.state.request_id = uuid.uuid4().hex
-        response = await call_next(request)
-        response.headers["X-Request-ID"] = request.state.request_id
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["X-Frame-Options"] = "DENY"
-        return response
+    app.add_middleware(RequestEnvelope)
 
     def principal(request: Request, authorization: str = Header(default="")):
         with request.app.state.registry.lease() as snap:
@@ -152,6 +155,8 @@ def create_app(config=None):
                     match = (name, grants, admin)
             if match is None:
                 raise HTTPException(401, "Unauthorized")
+            request.state.actor = match[0]
+            request.state.tenant = tenant(snap.config["users"][match[0]])
             yield snap, match
 
     def authorized(auth, name):
@@ -163,6 +168,18 @@ def create_app(config=None):
     @app.get("/health")
     def health():
         return {"status": "ok"}
+
+    @app.get("/ready")
+    def readiness(request: Request):
+        state = request.app.state
+        if not getattr(state, "ready", False):
+            return JSONResponse({"status": "unavailable"}, status_code=503)
+        if state.store is not None:
+            try:
+                state.store.ping()
+            except Exception:
+                return JSONResponse({"status": "unavailable", "state": "unavailable"}, status_code=503)
+        return {"status": "ready"}
 
     @app.get("/sources")
     def sources(auth=Depends(principal)):
@@ -229,7 +246,7 @@ def create_app(config=None):
             if hits and os.getenv("RAG_EMBED_URL") and all(
                     snap.sources[h["source"]].spec.get("allow_model_egress", False) for h in hits):
                 try:
-                    hits = rerank(body.question, hits)
+                    hits = rerank(body.question, hits, snap.sources)
                     retrieval = "embedding_rerank"
                 except Exception:
                     errors.append({"source": "embedding", "status": "fallback"})

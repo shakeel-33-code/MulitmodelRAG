@@ -1,5 +1,5 @@
 """Versioned retrieval routes. Reuses the existing authorization and snapshot lifecycle."""
-import threading
+import logging
 import os
 import time
 from concurrent.futures import wait
@@ -11,6 +11,8 @@ from .planner import select_mode
 from .agents.planning import enabled, plan_question
 from .agents.correction import reformulate
 from .enterprise.integrity import annotate
+
+log = logging.getLogger("uvicorn.error.ragcore.retrieval")
 
 def register(app, principal, authorized):
     @app.get("/v1/capabilities")
@@ -144,7 +146,11 @@ def register(app, principal, authorized):
             output["request_id"]=request.state.request_id
             output["planner"]=planner
             annotate(output,state.index,snap.sources)
-            state.traces.put(request.state.request_id, auth[1][0], names, output, time.perf_counter()-started)
+            try:
+                state.traces.put(request.state.request_id, auth[1][0], names, output,
+                                 time.perf_counter()-started, request.state.tenant)
+            except Exception:
+                log.warning("trace storage unavailable for request %s", request.state.request_id)
             return output
         finally:
             state.requests.release()
