@@ -8,6 +8,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from starlette.concurrency import run_in_threadpool
+from .model_usage import request_context
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -100,7 +101,8 @@ class RequestEnvelope:
                 delivered = True
                 return {"type": "http.request", "body": bytes(body), "more_body": False}
 
-            await self.app(scope, receive_body, send_response)
+            with request_context(scope["app"].state, state):
+                await self.app(scope, receive_body, send_response)
         finally:
             route = getattr(scope.get("route"), "path", "unmatched")
             event = {

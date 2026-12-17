@@ -116,7 +116,7 @@ def register(app, principal, authorized):
                     continue
                 state.registry.acquire(snap)
                 try:
-                    f=submit_with_policy(state.pool,run_source,body,mode,snap.sources[name],state.index,state.clip)
+                    f=submit_with_policy(state.pool,run_source,body,mode,snap.sources[name],state.index,state.clip,planner != "rules_fallback")
                 except Exception:
                     state.registry.release(snap)
                     state.slots.release()
@@ -138,7 +138,7 @@ def register(app, principal, authorized):
             timings["retrieval_ms"] = round((time.perf_counter() - phase_started) * 1000, 2)
             phase_started = time.perf_counter()
             correction = "not_needed"
-            if (settings().correction_enabled
+            if (planner != "rules_fallback" and settings().correction_enabled
                     and mode in {"semantic","hybrid"} and not body.direct and not body.trend
                     and not pending and not any(r["diagnostics"] for r in results.values())
                     and not any(g for r in results.values() for g in r["groups"])):

@@ -4,12 +4,14 @@ import json
 import math
 import os
 import re
+from time import monotonic
 
 import httpx
 
 from .connectors import FileConnector
 from .agents.prompts import RESPONSE_AGENT_V1
 from .runtime import model_name, prompt, settings
+from .model_usage import invocation
 from .agents import verification
 from .enterprise.governance import embedding_text, evidence_payload, outbound_question
 
@@ -24,19 +26,35 @@ def call_model(url_env, model_env, key_env, payload):
         raise ValueError("model generation disabled")
     if not model:
         raise ValueError("model not configured")
-    if url_env == "RAG_EMBED_URL" and url == "local://fastembed":
-        from .local_embeddings import embedding_response
-        return embedding_response(model, payload)
-    key = os.getenv(key_env, "")
-    if not key and key_env == "RAG_LLM_KEY" and url == GROQ_CHAT_URL:
-        key = os.getenv("GROQ_API_KEY", "")
-    timeout = settings().model_timeout
-    headers = {"Authorization": "Bearer " + key} if key else {}
-    with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
-        response = client.post(url, json={"model": model, **payload},
-                               headers=headers)
-        response.raise_for_status()
-        return response.json()
+    kind = "embedding" if url_env == "RAG_EMBED_URL" else "chat"
+    provider = "local" if url == "local://fastembed" else ("groq" if url == GROQ_CHAT_URL else "compatible")
+    role = {"RAG_EMBED_MODEL": "embedding", "RAG_LLM_MODEL": "response",
+            "RAG_PLANNER_MODEL": "planner", "RAG_VERIFIER_MODEL": "verifier"}.get(model_env, "other")
+    with invocation(model, role, provider, kind) as measure:
+        if provider == "local":
+            from .local_embeddings import embedding_response
+            measure.result = embedding_response(model, payload)
+        else:
+            key = os.getenv(key_env, "")
+            if not key and key_env == "RAG_LLM_KEY" and url == GROQ_CHAT_URL:
+                key = os.getenv("GROQ_API_KEY", "")
+            timeout = settings().model_timeout
+            headers = {"Authorization": "Bearer " + key} if key else {}
+            with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+                deadline = monotonic() + timeout
+                with client.stream("POST", url, json={**payload, "model": model}, headers=headers) as response:
+                    response.raise_for_status()
+                    content = bytearray()
+                    for chunk in response.iter_bytes():
+                        if monotonic() > deadline:
+                            raise httpx.ReadTimeout("Model response deadline exceeded")
+                        if len(content) + len(chunk) > 16 * 1024 * 1024:
+                            raise ValueError("Model response too large")
+                        content.extend(chunk)
+                measure.result = json.loads(content)
+                if not isinstance(measure.result, dict):
+                    raise ValueError("Invalid model response")
+        return measure.result
 
 
 def rerank(question, hits, sources=None):

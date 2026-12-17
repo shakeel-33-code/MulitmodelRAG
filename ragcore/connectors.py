@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import csv
+from collections import Counter
+from math import log1p
 import io
 import ipaddress
 import json
@@ -17,7 +19,7 @@ from time import monotonic
 import httpx
 from PIL import Image
 from pypdf import PdfReader
-from sqlalchemy import String, Table, MetaData, cast, create_engine, func, or_, select
+from sqlalchemy import String, Table, MetaData, case, cast, create_engine, func, or_, select
 from sqlalchemy.engine import make_url
 
 MAX_BYTES = 8_000_000
@@ -39,9 +41,42 @@ def serialized(row):
 
 
 def rank(query, hits, limit):
+    """Bounded candidate-local lexical relevance.
+
+    Coverage dominates, then rare query terms and adjacent phrases help to
+    distinguish near matches. References remain searchable but carry less weight
+    than evidence content. A zero score still means no lexical overlap.
+    """
     q = terms(query)
+    if not hits:
+        return []
+    if not q:
+        # Full bounded source scans (index publication) use an empty query.
+        for hit in hits:
+            hit["score"] = 0
+        return sorted(hits, key=lambda h: (h["source"], h["ref"]))[:limit]
+    ordered = [word for word in re.findall(r"\w+", query.lower()) if word not in STOP]
+    pairs = set(zip(ordered, ordered[1:]))
+    candidates = []
+    frequency = Counter()
     for hit in hits:
-        hit["score"] = len(q & terms(hit["text"] + " " + hit["ref"]))
+        tokens = re.findall(r"\w+", hit["text"].lower())
+        content = q.intersection(tokens)
+        ref = q & terms(hit["ref"])
+        frequency.update(content | ref)
+        candidates.append((hit, tokens, content, ref))
+    weights = {word: log1p((len(hits) - frequency[word] + 0.5) / (frequency[word] + 0.5)) for word in q}
+    normalizer = sum(weights[word] for word in sorted(q)) or 1
+    for hit, tokens, content, ref in candidates:
+        coverage = content | ref
+        adjacency = pairs.intersection(zip(tokens, tokens[1:]))
+        # Secondary weights are less than one so an additional matching
+        # query term always outweighs a tie-breaker.
+        rarity = (sum(weights[word] for word in sorted(content))
+                  + 0.25 * sum(weights[word] for word in sorted(ref - content))) / normalizer
+        hit["score"] = (len(coverage) + 0.65 * rarity
+                        + 0.25 * len(adjacency) / max(1, len(pairs))
+                        + 0.05 * len(content) / len(q))
     return sorted(hits, key=lambda h: (-h["score"], h["source"], h["ref"]))[:limit]
 
 
@@ -126,9 +161,13 @@ class SQLConnector(Connector):
             for name, table in self.reflected.items():
                 columns = [table.c[c] for c in self.tables[name]]
                 # SQLAlchemy binds search terms; no user-authored SQL is executed.
-                filters = [cast(c, String).icontains(word, autoescape=True)
-                           for word in q for c in columns]
-                stmt = select(*columns).where(or_(*filters)).limit(min(100, limit * 4))
+                predicates = [or_(*(cast(c, String).icontains(word, autoescape=True)
+                                    for c in columns)) for word in q]
+                # Apply coverage before truncation so early generic records
+                # cannot crowd an exact match out of the candidate window.
+                coverage = sum(case((predicate, 1), else_=0) for predicate in predicates)
+                stmt = (select(*columns).where(or_(*predicates)).order_by(coverage.desc())
+                        .limit(min(100, limit * 4)))
                 for i, row in enumerate(connection.execute(stmt).mappings()):
                     hits.append(evidence(self.name, f"{name}:result:{i}",
                                          serialized(dict(row)), "record"))

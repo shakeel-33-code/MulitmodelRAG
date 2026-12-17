@@ -74,6 +74,7 @@ def test_opentelemetry_exports_real_http_span(monkeypatch):
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
+            monkeypatch.setenv("OTEL_TRACES_SAMPLER", "always_on")
             monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", f"http://127.0.0.1:{server.server_port}/v1/traces")
             monkeypatch.setenv("RAG_TEST_TOKEN", "telemetry-synthetic-access-token")
             cfg = {"users": {"reader": {"token_env": "RAG_TEST_TOKEN", "sources": []}}}

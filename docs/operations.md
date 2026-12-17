@@ -65,3 +65,36 @@ Take a storage snapshot of the stopped Qdrant volume or save its collection snap
 | A source returns HTTP 404 | Check the user's current tenant and source grants. |
 | Model processing falls back | Check the configured provider, model ID and credentials. Inspect `planner`, `generation` and `diagnostics` in the response. |
 | Requests get 429 under load | Check the configured server and source capacity. Reduce per-client concurrency or size the deployment for the workload. |
+
+## Production hardening controls
+
+- `RAG_PROVIDER_CONCURRENCY` (default eight, range one to 32) bounds simultaneous
+  remote provider calls in each API process. Excess calls are rejected inside
+  the gateway; the existing RAG synthesis path returns extractive evidence
+  rather than retrying a saturated or unavailable provider. This is not a
+  distributed quota across processes; use provider quotas and ingress rate limits.
+- `RAG_MODEL_PRICES_JSON` optionally maps the exact configured model ID to
+  `{"input": number, "output": number}` in USD per million tokens. Supply actual
+  rates from the provider and update them deliberately. Historical estimates
+  keep the rate applied at call time. Unknown prices and missing usage are
+  visible, not treated as free requests.
+- The state store adds migration 5 for usage records. Back up PostgreSQL or SQLite
+  before deployment; rolling the application backward past a schema migration
+  requires restoring a compatible state checkpoint. The existing migration lock
+  serializes startup across API and worker processes.
+- The model gateway uses bounded response reads, no redirects or environment
+  proxies, provider status classification and metadata-only child OTLP spans.
+  Configure an external collector for cross-service tracing.
+- Run the main release gates in Actions, then the separate Groq live qualification
+  using the repository Actions secret `GROQ_API_KEY`. It tests actual synthesized
+  SQL, document retrieval, cross-source workflow, corrected retrieval, independent
+  review and reported provider token usage. Do not commit or paste the key.
+- For a fresh staging deployment run the Compose smoke script, then use the
+  Observability provider probe and verify the returned citation on an approved
+  synthetic data source. A provider probe alone is not evidence of correct RAG.
+- Dependabot proposes weekly grouped Python and GitHub Actions updates. Review
+  the diffs and wait for all verification, infrastructure, security and browser
+  gates before merging; updates are not blindly auto-merged.
+
+Use an isolated staging deployment with the same image and settings before
+promoting. No cloud deployment or independent penetration test is implied by CI.

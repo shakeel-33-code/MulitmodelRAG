@@ -1203,6 +1203,7 @@ async function observability(host, { context, api, enc }) {
           )
         : null,
       table(data.ranking || []),
+      data.model_calls?.length ? details("Model calls for this request", data.model_calls) : null,
       details("Full owner-scoped trace", data),
     );
   });
@@ -1222,6 +1223,33 @@ async function observability(host, { context, api, enc }) {
       },
       "secondary",
     );
+  const usage = resultSlot();
+  const windowHours = select([["1", "Last hour"], ["24", "Last 24 hours"], ["168", "Last 7 days"], ["720", "Last 30 days"]], "24");
+  const loadUsage = makeAction("Load model usage", usage, async () => {
+    const data = await api("/v3/model-usage?hours=" + enc(windowHours.value) + "&limit=500");
+    const m = data.summary;
+    const cost = m.estimated_cost_usd === null ? "Unknown" : "$" + m.estimated_cost_usd.toFixed(6);
+    return el("div", { class: "stack" },
+      grid([
+        metric("Model calls", m.calls, m.successful_calls + " provider successes"),
+        metric("Reported tokens", m.total_tokens.toLocaleString(), m.usage_reported_calls + " calls reported usage"),
+        metric("Estimated USD", cost, m.priced_calls + " priced calls; excludes unknowns"),
+      ], "three"),
+      notice((data.truncated ? "Showing the latest 500 calls in the selected interval. " : "") +
+        "Scope: " + data.scope + ". Costs are operator-configured estimates, not invoices. Provider success is not answer correctness."),
+      el("h3", {}, "Model breakdown"),
+      table(data.models),
+      details("Recent model calls", data.calls.map(({id, tenant, actor, ...row}) => ({...row, at: timestamp(row.at)}))),
+    );
+  });
+  const providerResult = resultSlot();
+  const providerProbe = makeAction("Test model connection", providerResult, async () => {
+    const data = await api("/v3/model-probe", {body: {}});
+    return el("div", {class: "stack"},
+      pill("Provider responded", "good"),
+      pre(data));
+  }, "secondary");
+  providerProbe.disabled = !context.control.admin;
   host.append(
     card(
       "Request telemetry",
@@ -1235,12 +1263,17 @@ async function observability(host, { context, api, enc }) {
       eventSummary,
       audit,
     ),
+    card("Model usage & cost", el("div", { class: "row" }, field("Time window", windowHours), loadUsage), usage),
     grid([
       card("Retrieval debugger", field("Request ID", id), inspect, trace),
       card(
         "Infrastructure health",
         probe,
         ready,
+        el("h3", {}, "Live model connection"),
+        notice("Sends a synthetic prompt to the configured provider; may consume tokens. Administrator only."),
+        providerProbe,
+        providerResult,
         notice(
           "Audit and trace data come from the application. External span analysis requires a configured OTLP collector.",
         ),
@@ -1248,6 +1281,8 @@ async function observability(host, { context, api, enc }) {
     ]),
   );
   probe.click();
+  if (context.control.durable) loadUsage.click();
+  else usage.append(notice("Configure durable application state to collect model usage."));
   if (context.control.admin) load.click();
   else
     eventSummary.append(
