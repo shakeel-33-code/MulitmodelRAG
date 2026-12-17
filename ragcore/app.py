@@ -30,6 +30,9 @@ from .enterprise.traces import TraceStore
 from .enterprise.visual import CLIP
 from .enterprise.tenant import validate as validate_tenants, may_reload, tenant
 from .enterprise.ops_api import register_ops
+from .runtime import scoped, revision
+from .control_api import register_control
+from fastapi.staticfiles import StaticFiles
 
 log = logging.getLogger("ragcore")
 
@@ -224,6 +227,7 @@ def create_app(config=None):
             request.app.state.reload.release()
 
     @app.post("/chat")
+    @scoped
     def chat(body: Chat, request: Request, auth=Depends(principal)):
         state = request.app.state
         if not state.requests.acquire(blocking=False):
@@ -282,7 +286,7 @@ def create_app(config=None):
             if warning:
                 errors.append({"source": "model", "status": warning})
             return {"request_id": request.state.request_id, "answer": answer, "mode": mode,
-                    "evidence": hits, "retrieval": retrieval, "partial": bool(errors),
+                    "evidence": hits, "retrieval": retrieval, "partial": bool(errors), "policy_revision": revision(),
                     "errors": errors, "coverage": "bounded retrieval; not exhaustive"}
         finally:
             state.requests.release()
@@ -315,14 +319,24 @@ def create_app(config=None):
         except (ValueError, OSError):
             raise HTTPException(404, "Image not found") from None
 
+    root = Path(__file__).with_name("workspace")
+    app.mount("/workspace-assets", StaticFiles(directory=root), name="workspace-assets")
+
     @app.get("/", response_class=HTMLResponse)
     def ui():
-        return Path(__file__).with_name("index.html").read_text()
+        return HTMLResponse((root / "index.html").read_text(encoding="utf-8"), headers={
+            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        })
+
+    @app.get("/classic", response_class=HTMLResponse)
+    def classic_ui():
+        return Path(__file__).with_name("index.html").read_text(encoding="utf-8")
 
     register(app, principal, authorized)
     register_enterprise(app, principal, authorized, Snapshot, config is None)
     register_ops(app, principal, authorized)
     register_ingestion(app, principal, authorized)
+    register_control(app, principal)
     return app
 
 

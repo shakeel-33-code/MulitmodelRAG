@@ -6,6 +6,7 @@ from concurrent.futures import wait
 import httpx
 from fastapi import Depends, HTTPException, Request
 from .contracts import Ask
+from .runtime import scoped, settings, revision, submit_with_policy
 from .ingestion import scan
 from .orchestrator import run_source, respond
 from .planner import select_mode
@@ -60,9 +61,14 @@ def register(app, principal, authorized):
             request.app.state.index_lock.release()
 
     @app.post("/v1/chat")
+    @scoped
     def chat(body:Ask,request:Request,auth=Depends(principal)):
         state=request.app.state
         snap,(_,grants,_)=auth
+        defaults = {}
+        if "mode" not in body.model_fields_set and not (body.direct or body.trend): defaults["mode"] = settings().default_mode
+        if "limit" not in body.model_fields_set: defaults["limit"] = settings().default_evidence_limit
+        if defaults: body = body.model_copy(update=defaults)
         names=list(dict.fromkeys(body.sources if body.sources is not None else sorted(grants)))
         if len(names)>16:
             raise HTTPException(400,"Select at most 16 sources")
@@ -73,6 +79,7 @@ def register(app, principal, authorized):
         if not state.requests.acquire(blocking=False):
             raise HTTPException(429,"Service busy")
         started = time.perf_counter()
+        timings = {}
         try:
             planner = "explicit" if body.direct or body.trend else "rules"
             if planner == "rules" and enabled() and not os.getenv("RAG_LLM_URL"):
@@ -90,12 +97,14 @@ def register(app, principal, authorized):
                 if plan is not None and plan.clarification:
                     return {"request_id":request.state.request_id,"mode":plan.mode,"planner":"llm",
                             "generation":"clarification","answer":plan.clarification,"evidence":[],
-                            "records":[],"analytics":[],"diagnostics":[],"partial":False}
+                            "records":[],"analytics":[],"diagnostics":[],"partial":False,"policy_revision":revision()}
                 if plan is not None:
                     names = plan.sources
                     body = body.model_copy(update={"mode":plan.mode,"sources":names,"direct":plan.direct,"trend":plan.trend})
                     planner = "llm"
             mode=select_mode(body)
+            timings["planning_ms"] = round((time.perf_counter() - started) * 1000, 2)
+            phase_started = time.perf_counter()
             results={}
             futures={}
             def failure(status):
@@ -107,7 +116,7 @@ def register(app, principal, authorized):
                     continue
                 state.registry.acquire(snap)
                 try:
-                    f=state.pool.submit(run_source,body,mode,snap.sources[name],state.index,state.clip)
+                    f=submit_with_policy(state.pool,run_source,body,mode,snap.sources[name],state.index,state.clip)
                 except Exception:
                     state.registry.release(snap)
                     state.slots.release()
@@ -117,7 +126,7 @@ def register(app, principal, authorized):
                     state.slots.release()
                 f.add_done_callback(finished)
                 futures[f]=name
-            done,pending=wait(futures,timeout=20)
+            done,pending=wait(futures,timeout=settings().retrieval_timeout)
             for f in done:
                 try:
                     results[futures[f]]=f.result()
@@ -126,8 +135,10 @@ def register(app, principal, authorized):
             for f in pending:
                 f.cancel()
                 results[futures[f]]=failure("timeout")
+            timings["retrieval_ms"] = round((time.perf_counter() - phase_started) * 1000, 2)
+            phase_started = time.perf_counter()
             correction = "not_needed"
-            if (os.getenv("RAG_CORRECT_ENABLED","").lower()=="true"
+            if (settings().correction_enabled
                     and mode in {"semantic","hybrid"} and not body.direct and not body.trend
                     and not pending and not any(r["diagnostics"] for r in results.values())
                     and not any(g for r in results.values() for g in r["groups"])):
@@ -150,13 +161,18 @@ def register(app, principal, authorized):
                                 state.slots.release()
                 except Exception:
                     correction = "failed"
-            output=respond(body,mode,results,snap.sources,state.reranker,generate=planner != "rules_fallback")
+            timings["correction_ms"] = round((time.perf_counter() - phase_started) * 1000, 2)
+            phase_started = time.perf_counter()
+            output=respond(body,mode,results,snap.sources,state.reranker if settings().reranking_enabled else None,generate=planner != "rules_fallback")
             if planner == "rules_fallback":
                 output["diagnostics"].append({"engine": "planner", "status": "provider_unavailable"})
                 output["partial"] = True
+            timings["response_ms"] = round((time.perf_counter() - phase_started) * 1000, 2)
+            output["timings"] = timings
             output["correction"]=correction
             output["request_id"]=request.state.request_id
             output["planner"]=planner
+            output["policy_revision"]=revision()
             annotate(output,state.index,snap.sources)
             try:
                 state.traces.put(request.state.request_id, auth[1][0], names, output,

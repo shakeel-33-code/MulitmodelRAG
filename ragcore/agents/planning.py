@@ -7,6 +7,7 @@ from pydantic import Field, model_validator
 from ragcore.contracts import Contract, DirectPlan, TrendPlan
 from ragcore import models
 from .prompts import INTENT_PLANNER_V1
+from ragcore.runtime import prompt, settings
 from ragcore.enterprise.governance import outbound_question
 
 class ExecutionPlan(Contract):
@@ -102,18 +103,18 @@ def plan_question(body,sources,index):
         # Do not silently omit private sources or send their schema to the model.
         raise PermissionError("agent planning requires source egress opt-in")
     outbound_question(body.question,sources.values())
-    structured = os.getenv("RAG_PLANNER_OUTPUT", "json_object") == "json_schema"
+    structured = settings().planner_output == "json_schema"
     schema = provider_schema(catalog, body.mode) if structured else ExecutionPlan.model_json_schema()
     response_format = {"type": "json_schema", "json_schema": {"name": "execution_plan", "schema": schema}} if structured else {"type": "json_object"}
     request={"question":body.question,"requested_mode":body.mode,
              "catalog":catalog,"schema":schema}
     result=models.call_model("RAG_LLM_URL","RAG_PLANNER_MODEL","RAG_LLM_KEY",{
         "temperature":0,"max_tokens":1600,"response_format":response_format,
-        "messages":[{"role":"system","content":INTENT_PLANNER_V1},
+        "messages":[{"role":"system","content":prompt("intent", INTENT_PLANNER_V1)},
                     {"role":"user","content":json.dumps(request,ensure_ascii=False)}]})
     plan=ExecutionPlan.model_validate_json(result["choices"][0]["message"]["content"])
     validate_plan(plan,catalog,body.mode)
     return plan
 
 def enabled():
-    return os.getenv("RAG_AGENT_ENABLED","").lower() in {"1","true","yes"}
+    return settings().planner_enabled and settings().generation_enabled

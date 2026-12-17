@@ -92,5 +92,5 @@ def test_failed_reload(client, monkeypatch):
 
 
 def test_browser(client):
-    assert "Evidence inspector" in client.get("/").text
+    assert "Evidence inspector" in client.get("/classic").text
     assert client.get("/health").json() == {"status":"ok"}

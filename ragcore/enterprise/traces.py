@@ -13,7 +13,8 @@ class TraceStore:
 
     def put(self,ident,owner,sources,output,elapsed,tenant="default"):
         item={"request_id":ident,"mode":output.get("mode"),"planner":output.get("planner"),
-              "generation":output.get("generation"),"elapsed_ms":round(elapsed*1000,2),
+              "generation":output.get("generation"),"policy_revision":output.get("policy_revision"),
+              "timings":output.get("timings",{}),"elapsed_ms":round(elapsed*1000,2),
               "sources":sorted(sources),"evidence_count":len(output.get("evidence",[])),
               "partial":bool(output.get("partial")),"diagnostics":[
                   {k:d[k] for k in ("source","engine","status") if k in d}

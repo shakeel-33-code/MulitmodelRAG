@@ -7,6 +7,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from pydantic import Field
 
 from ragcore.contracts import Contract, TrendPlan
+from ragcore.runtime import scoped
 from ragcore.connectors import SQLConnector
 from ragcore.planner import plan_source
 from ragcore.structured import trend
@@ -115,6 +116,7 @@ def register_workspace(app, principal, authorized, limited):
         return record, source
 
     @app.post("/v2/bi/conversations", status_code=201)
+    @scoped
     def start_conversation(body: StartConversation, request: Request, auth=Depends(principal)):
         source = authorized(auth, body.source)
         if not isinstance(source, SQLConnector):
@@ -149,6 +151,7 @@ def register_workspace(app, principal, authorized, limited):
         return {"conversations": conversations}
 
     @app.post("/v2/bi/conversations/{ident}/turns")
+    @scoped
     def add_turn(ident: str, body: ConversationTurn, request: Request, auth=Depends(principal)):
         record, source = conversation_record(request, auth, ident)
         database = store(request)

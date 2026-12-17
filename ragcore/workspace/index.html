@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>MultiModelRAG — Intelligence workspace</title>
+    <link rel="stylesheet" href="/workspace-assets/workspace.css" />
+    <script type="module" src="/workspace-assets/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#view">Skip to workspace</a>
+    <div class="shell">
+      <aside id="sidebar" class="sidebar" aria-label="Workspace navigation">
+        <a class="identity" href="#chat"
+          ><span class="mark" aria-hidden="true">M<span>R</span></span
+          ><span
+            ><strong>MultiModel<span class="accent">RAG</span></strong
+            ><small>Intelligence workspace</small></span
+          ></a
+        >
+        <div class="workspace-switch">
+          <span class="workspace-avatar" aria-hidden="true">W</span
+          ><span
+            ><strong id="tenant-name">Workspace</strong
+            ><small id="actor-name">Not connected</small></span
+          >
+        </div>
+        <nav id="navigation"></nav>
+        <div class="sidebar-footer">
+          <button id="theme" class="quiet full" type="button">
+            ◐ <span>Switch appearance</span>
+          </button>
+          <a href="/docs" target="_blank" rel="noopener" class="quiet"
+            >↗ API documentation</a
+          >
+          <a href="/classic" class="quiet">↗ Classic interface</a>
+        </div>
+      </aside>
+      <div class="surface">
+        <header class="topbar">
+          <div class="breadcrumb">
+            <button
+              id="menu"
+              class="icon-btn mobile"
+              aria-label="Toggle navigation"
+              aria-expanded="false"
+            >
+              ☰</button
+            ><span class="muted">Workspace</span
+            ><span aria-hidden="true">/</span><strong id="crumb">Chat</strong>
+          </div>
+          <div class="header-actions">
+            <span id="service-status" class="status-pill"
+              ><i></i> Checking platform</span
+            ><button id="connect" class="button secondary">Connect</button>
+          </div>
+        </header>
+        <main id="view" tabindex="-1" aria-label="Workspace content"></main>
+      </div>
+    </div>
+    <dialog id="auth-dialog" aria-labelledby="auth-title">
+      <form id="auth-form">
+        <div class="dialog-head">
+          <span class="mark" aria-hidden="true">MR</span
+          ><button
+            type="button"
+            id="close-auth"
+            class="icon-btn"
+            aria-label="Close connection dialog"
+          >
+            ×
+          </button>
+        </div>
+        <h2 id="auth-title">Connect to your workspace</h2>
+        <p class="muted">
+          Use the access token configured by your platform administrator. Your
+          token stays in memory for this session.
+        </p>
+        <label for="access-token">Access token</label
+        ><input
+          id="access-token"
+          type="password"
+          autocomplete="off"
+          required
+          minlength="1"
+        />
+        <p id="auth-status" class="form-status" role="status"></p>
+        <button class="button primary full" type="submit">
+          Connect workspace
+        </button>
+      </form>
+    </dialog>
+    <div id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

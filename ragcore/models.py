@@ -9,6 +9,7 @@ import httpx
 
 from .connectors import FileConnector
 from .agents.prompts import RESPONSE_AGENT_V1
+from .runtime import model_name, prompt, settings
 from .agents import verification
 from .enterprise.governance import embedding_text, evidence_payload, outbound_question
 
@@ -18,7 +19,9 @@ GROQ_SCHEMA_MODELS = {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}
 
 def call_model(url_env, model_env, key_env, payload):
     url = os.environ[url_env]
-    model = os.getenv(model_env) or (os.getenv("RAG_LLM_MODEL") if model_env in {"RAG_PLANNER_MODEL","RAG_VERIFIER_MODEL"} else None)
+    model = model_name(model_env)
+    if url_env == "RAG_LLM_URL" and not settings().generation_enabled:
+        raise ValueError("model generation disabled")
     if not model:
         raise ValueError("model not configured")
     if url_env == "RAG_EMBED_URL" and url == "local://fastembed":
@@ -27,7 +30,7 @@ def call_model(url_env, model_env, key_env, payload):
     key = os.getenv(key_env, "")
     if not key and key_env == "RAG_LLM_KEY" and url == GROQ_CHAT_URL:
         key = os.getenv("GROQ_API_KEY", "")
-    timeout = max(1,min(180,float(os.getenv("RAG_MODEL_TIMEOUT","20"))))
+    timeout = settings().model_timeout
     headers = {"Authorization": "Bearer " + key} if key else {}
     with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
         response = client.post(url, json={"model": model, **payload},
@@ -66,10 +69,10 @@ def rerank(question, hits, sources=None):
 
 
 def grounded_payload(content, evidence):
-    instructions = RESPONSE_AGENT_V1
-    payload = {"temperature": 0, "max_tokens": 700}
-    output = os.getenv("RAG_RESPONSE_OUTPUT")
-    if output is None and os.getenv("RAG_LLM_URL") == GROQ_CHAT_URL and os.getenv("RAG_LLM_MODEL") in GROQ_SCHEMA_MODELS:
+    instructions = prompt("response", RESPONSE_AGENT_V1)
+    payload = {"temperature": settings().temperature, "max_tokens": settings().response_tokens}
+    output = settings().response_output
+    if output == "auto" and os.getenv("RAG_LLM_URL") == GROQ_CHAT_URL and model_name("RAG_LLM_MODEL") in GROQ_SCHEMA_MODELS:
         output = "json_schema"
     if output == "json_schema":
         instructions += ('\nReturn one JSON object with "answer" as text and "citations" as an array of the '
@@ -102,7 +105,7 @@ def synthesize(question, hits, sources, *, generate=True):
     extractive = "\n\n".join(f"[{h['id']}] {h['text'][:600]}" for h in hits)
     if not hits:
         return "No matching evidence found.", "extractive", None
-    if not generate or not os.getenv("RAG_LLM_URL"):
+    if not generate or not settings().generation_enabled or not os.getenv("RAG_LLM_URL"):
         return extractive, "extractive", None
     if not all(sources[h["source"]].spec.get("allow_model_egress", False) for h in hits):
         return extractive, "extractive", "model_egress_disabled"

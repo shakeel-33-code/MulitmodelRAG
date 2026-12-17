@@ -5,6 +5,7 @@ from fastapi import Depends,HTTPException,Request
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import Field
 from ragcore.contracts import Contract,TrendPlan
+from ragcore.runtime import scoped, settings
 from ragcore.structured import trend
 from ragcore.connectors import SQLConnector
 from .relationships import graph,path
@@ -133,7 +134,10 @@ def register_enterprise(app,principal,authorized,snapshot_factory,mutable_config
         return result
 
     @app.post("/v2/agent")
+    @scoped
     def ask_agent(body:AgentRequest,request:Request,auth=Depends(principal)):
+        if not settings().generation_enabled:
+            raise HTTPException(409,"Model generation is disabled by runtime policy")
         src={n:authorized(auth,n) for n in body.sources}
         state=request.app.state
         if not state.requests.acquire(blocking=False): raise HTTPException(429,"Service busy")

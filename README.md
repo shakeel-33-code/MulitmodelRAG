@@ -9,9 +9,9 @@ python examples/compose_demo.py
 docker compose --env-file .rag-platform/.env up -d --build --wait
 ```
 
-Open [the local app](http://127.0.0.1:8000) and enter the `RAG_API_TOKEN` from `.rag-platform/.env`. The demo includes synthetic inventory and handbook data. In [Intelligence Studio](http://127.0.0.1:8000/studio), select `docs` and queue an index refresh to exercise the distributed worker and semantic search. Groq and Ollama can be enabled through environment variables. The default Compose configuration uses local embedding inference and extractive answers.
+Open [the intelligence workspace](http://127.0.0.1:8000) and enter the `RAG_API_TOKEN` from `.rag-platform/.env`. The demo includes synthetic inventory and handbook data. In [Intelligence Studio](http://127.0.0.1:8000/studio), select `docs` and queue an index refresh to exercise the distributed worker and semantic search. Groq and Ollama can be enabled through environment variables. The default Compose configuration uses local embedding inference and extractive answers.
 
-See [operations](docs/operations.md), [architecture](docs/architecture.md), [release qualification](docs/production-qualification.md), and the [implementation roadmap](docs/production-roadmap.md). OpenAPI is exposed at `/docs` and `/openapi.json`.
+See [workspace UI and runtime prompt versioning](docs/workspace.md), [operations](docs/operations.md), [architecture](docs/architecture.md), [release qualification](docs/production-qualification.md), and the [implementation roadmap](docs/production-roadmap.md). OpenAPI is exposed at `/docs` and `/openapi.json`.
 
 ## Run without Compose
 
