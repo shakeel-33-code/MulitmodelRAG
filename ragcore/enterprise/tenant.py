@@ -7,7 +7,11 @@ def tenant(obj):
     return value
 def validate(config):
     sources=config.get("sources",{})
-    for spec in sources.values(): tenant(spec)
+    for spec in sources.values():
+        tenant(spec)
+        interval = spec.get("sync_interval_seconds", 0)
+        if type(interval) is not int or (interval != 0 and not 60 <= interval <= 86400):
+            raise ValueError("sync_interval_seconds must be zero or between 60 and 86400")
     for user in config["users"].values():
         scope=tenant(user)
         if any(name not in sources or tenant(sources[name])!=scope for name in user["sources"]):

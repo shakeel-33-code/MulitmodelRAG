@@ -34,7 +34,7 @@ The evaluation baseline covers 50 public-data questions, one image and a limited
 
 - [x] Audit history, architecture, configuration, capabilities, tests and CI. Record the working-tree baseline and keep changes on `enterprise/platform-readiness`.
 - [x] Harden ingress, connector egress and privacy. Establish durable state, readiness and structured telemetry. Validate authorization and failure paths before using shared infrastructure.
-- [ ] Implement persistent vector storage, incremental sync, distributed ingestion and Redis caching. Run against isolated PostgreSQL, Qdrant and Redis. Prove restart, retry and cache degradation behavior.
+- [x] Implement persistent vector storage, incremental sync, distributed ingestion and Redis caching. Run against isolated PostgreSQL, Qdrant and Redis. Prove restart, retry and cache degradation behavior.
 - [ ] Extend retrieval, local ranking, visual indexing, relationship intelligence, agent workflows and verification. Qualify deterministic and optional model paths separately.
 - [ ] Deliver persistent management workflows, conversational BI, evaluation and browser QA. Run an independently judged benchmark of at least 200 questions.
 - [ ] Qualify Compose deployment, migrations, backup and restore, CI security checks and concurrent/failure workloads. Update the release report with commands, results and limitations.
@@ -49,4 +49,6 @@ The first PostgreSQL persistence regression run exposed an incorrect interpretat
 
 ## Phase 2 vector and cache qualification
 
-The Qdrant backend publishes fully written collections with a compare-and-set manifest in the state database. A real PostgreSQL, Qdrant and Redis test passed with the local pretrained BGE model. It checked a 384-dimensional index after restarting the app, evidence source authorization, deletion of a source document, reuse of the unchanged document vector, Redis key expiry, uncached retrieval with Redis unavailable, and logical index purge. The default SQLite backend regression returned 61 passes and three skips for external SQL fixtures in that run. Distributed jobs and service restart qualification are tracked separately below.
+The Qdrant backend publishes fully written collections with a compare-and-set manifest in the state database. A real PostgreSQL, Qdrant and Redis test passed with the local pretrained BGE model. It checked a 384-dimensional index after restarting the app, evidence source authorization, deletion of a source document, reuse of the unchanged document vector, Redis key expiry, uncached retrieval with Redis unavailable, and logical index purge.
+
+Two subprocess workers claimed separate jobs in PostgreSQL. One job was recovered after an expired lease and completed on its second attempt. Job completion and index visibility use one database transaction. The two live infrastructure tests and all 64 regression tests passed with real PostgreSQL and MySQL. Restarting the isolated PostgreSQL, Qdrant and Redis containers preserved two completed jobs, two active collections and nine cache entries. The first recovery probe used old loopback ports. Updating the Docker-assigned port map resolved the probe failure. A separate native CLIP smoke test passed using the real local vision and text models.

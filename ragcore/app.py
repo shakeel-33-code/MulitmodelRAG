@@ -17,6 +17,8 @@ from pydantic import BaseModel, Field
 from .connectors import build_sources, SQLConnector, FileConnector
 from .models import rerank, synthesize
 from .http import RequestEnvelope
+from .ingestion_api import register_ingestion
+from .ingestion_jobs import IngestionQueue
 from .state import StateStore
 from .telemetry import trace_provider
 from .embedding_cache import cache_from_environment
@@ -132,6 +134,7 @@ def create_app(config=None):
                 resources.callback(cache.close)
             state.index = index_from_environment(state.store, cache)
             resources.callback(state.index.close)
+            state.jobs = IngestionQueue(state.store, state.index.namespace) if os.getenv("RAG_QDRANT_URL") else None
             state.pool = ThreadPoolExecutor(max_workers=8)
             resources.callback(state.pool.shutdown, wait=True, cancel_futures=True)
             state.slots = threading.BoundedSemaphore(8)
@@ -311,6 +314,7 @@ def create_app(config=None):
     register(app, principal, authorized)
     register_enterprise(app, principal, authorized, Snapshot, config is None)
     register_ops(app, principal, authorized)
+    register_ingestion(app, principal, authorized)
     return app
 
 

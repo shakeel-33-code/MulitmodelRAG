@@ -32,7 +32,7 @@ class QdrantIndex:
     def ping(self):
         self.http.get("readyz").raise_for_status()
 
-    def _scope(self, source):
+    def scope_for(self, source):
         return hashlib.sha256(f"{self.namespace}:{fingerprint(source)}".encode()).hexdigest()
 
     def _request(self, method, path, *, missing_ok=False, **kwargs):
@@ -54,14 +54,14 @@ class QdrantIndex:
             self.store.forget_collection(name)
 
     def status(self, source):
-        row = self.store.vector_manifest(self._scope(source))
+        row = self.store.vector_manifest(self.scope_for(source))
         if row is None or row["built_at"] is None:
             return {"indexed": False, "built_at": None, "items": 0, "dimension": None}
         return {"indexed": True, "built_at": row["built_at"], "items": row["items"], "dimension": row["dimension"]}
 
-    def publish(self, source, hits, guard=None):
+    def publish(self, source, hits, guard=None, complete=None):
         require_embeddings(source)
-        scope = self._scope(source)
+        scope = self.scope_for(source)
         prior = self.store.vector_manifest(scope)
         items = index_items(source, hits)
         ids = {key: str(UUID(hex=key[:32])) for key in items}
@@ -99,14 +99,15 @@ class QdrantIndex:
                 raise
 
         # If the database response is lost, leave the collection intact. It may already be visible.
+        result = {"items": len(items), "embedded": len(new), "reused": len(items) - len(new), "bounded": len(hits) >= MAX_ITEMS}
         published = self.store.publish_vectors(scope, self.namespace, prior, {
             "revision": revision, "collection": name, "built_at": time.time(), "items": len(items),
             "dimension": dimension,
-        }, guard=guard)
+        }, guard=guard, finish=(lambda connection: complete(connection, result)) if complete is not None else None)
         if not published:
             self._discard(name)
             raise ValueError("index changed during publication; retry the operation")
-        return {"items": len(items), "embedded": len(new), "reused": len(items) - len(new), "bounded": len(hits) >= MAX_ITEMS}
+        return result
 
     def _discard(self, name):
         if name:
@@ -116,7 +117,7 @@ class QdrantIndex:
                 log.warning("could not remove an unpublished Qdrant collection")
 
     def purge(self, source):
-        scope = self._scope(source)
+        scope = self.scope_for(source)
         prior = self.store.vector_manifest(scope)
         if prior and prior["built_at"] is None:
             return
@@ -127,7 +128,7 @@ class QdrantIndex:
 
     def search(self, source, question, limit, modality=None):
         require_embeddings(source)
-        scope = self._scope(source)
+        scope = self.scope_for(source)
         row = self.store.vector_manifest(scope)
         if row is None or row["built_at"] is None:
             raise ValueError("index not built")

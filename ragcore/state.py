@@ -2,7 +2,8 @@
 
 import time
 
-from sqlalchemy import JSON, Column, Float, Index, Integer, MetaData, String, Table, create_engine, delete, select, update
+from sqlalchemy import (JSON, Boolean, Column, Float, Index, Integer, MetaData, String, Table, UniqueConstraint,
+                        create_engine, delete, select, update)
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import make_url
@@ -49,7 +50,35 @@ retired_collections = Table(
     Column("namespace", String(16), nullable=False),
     Column("retire_after", Float, nullable=False),
 )
-MIGRATIONS = ((1, (audit, traces, schema_observations)), (2, (vector_manifests, retired_collections)))
+ingestion_jobs = Table(
+    "rag_ingestion_jobs", metadata,
+    Column("id", String(32), primary_key=True),
+    Column("namespace", String(16), nullable=False),
+    Column("scope", String(64), nullable=False),
+    Column("source", String(64), nullable=False),
+    Column("tenant", String(64), nullable=False),
+    Column("actor", String(128), nullable=False),
+    Column("scheduled", Boolean, nullable=False),
+    Column("request_key", String(128), nullable=False),
+    Column("state", String(16), nullable=False),
+    Column("attempts", Integer, nullable=False),
+    Column("created_at", Float, nullable=False),
+    Column("updated_at", Float, nullable=False),
+    Column("available_at", Float, nullable=False),
+    Column("lease_until", Float),
+    Column("lease_token", String(32)),
+    Column("diagnostic", String(64)),
+    Column("result", JSON),
+    UniqueConstraint("scope", "request_key", name="uq_rag_ingestion_request"),
+)
+active_ingestion = ingestion_jobs.c.state.in_(("queued", "running"))
+Index("uq_rag_ingestion_active", ingestion_jobs.c.scope, unique=True,
+      sqlite_where=active_ingestion, postgresql_where=active_ingestion)
+Index("ix_rag_ingestion_claim", ingestion_jobs.c.namespace, ingestion_jobs.c.state, ingestion_jobs.c.available_at)
+Index("ix_rag_ingestion_tenant", ingestion_jobs.c.namespace, ingestion_jobs.c.tenant, ingestion_jobs.c.created_at)
+MIGRATIONS = (
+    (1, (audit, traces, schema_observations)), (2, (vector_manifests, retired_collections)), (3, (ingestion_jobs,)),
+)
 
 
 class StateStore:
@@ -141,10 +170,10 @@ class StateStore:
             row = connection.execute(select(vector_manifests).where(vector_manifests.c.scope == scope)).mappings().one_or_none()
             return dict(row) if row else None
 
-    def publish_vectors(self, scope, namespace, prior, values, guard=None):
+    def publish_vectors(self, scope, namespace, prior, values, guard=None, finish=None):
         with self.engine.begin() as connection:
-            if guard is not None:
-                guard(connection)
+            if guard is not None and not guard(connection):
+                return False
             if prior is None:
                 insert = postgres_insert if self.is_postgres else sqlite_insert
                 statement = insert(vector_manifests).values(scope=scope, **values).on_conflict_do_nothing(
@@ -160,6 +189,8 @@ class StateStore:
                 connection.execute(retired_collections.insert().values(
                     collection=prior["collection"], namespace=namespace, retire_after=time.time() + 900,
                 ))
+            if finish is not None:
+                finish(connection)
             return True
 
     def due_collections(self, namespace):
