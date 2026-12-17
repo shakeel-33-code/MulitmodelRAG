@@ -34,7 +34,22 @@ schema_observations = Table(
     Column("source_scope", String(64), primary_key=True),
     Column("digest", String(64), nullable=False),
 )
-MIGRATIONS = ((1, (audit, traces, schema_observations)),)
+vector_manifests = Table(
+    "rag_vector_manifests", metadata,
+    Column("scope", String(64), primary_key=True),
+    Column("revision", String(32), nullable=False),
+    Column("collection", String(96)),
+    Column("built_at", Float),
+    Column("items", Integer, nullable=False),
+    Column("dimension", Integer),
+)
+retired_collections = Table(
+    "rag_retired_collections", metadata,
+    Column("collection", String(96), primary_key=True),
+    Column("namespace", String(16), nullable=False),
+    Column("retire_after", Float, nullable=False),
+)
+MIGRATIONS = ((1, (audit, traces, schema_observations)), (2, (vector_manifests, retired_collections)))
 
 
 class StateStore:
@@ -120,3 +135,39 @@ class StateStore:
             if previous != digest:
                 connection.execute(update(schema_observations).where(key).values(digest=digest))
             return previous != digest
+
+    def vector_manifest(self, scope):
+        with self.engine.connect() as connection:
+            row = connection.execute(select(vector_manifests).where(vector_manifests.c.scope == scope)).mappings().one_or_none()
+            return dict(row) if row else None
+
+    def publish_vectors(self, scope, namespace, prior, values, guard=None):
+        with self.engine.begin() as connection:
+            if guard is not None:
+                guard(connection)
+            if prior is None:
+                insert = postgres_insert if self.is_postgres else sqlite_insert
+                statement = insert(vector_manifests).values(scope=scope, **values).on_conflict_do_nothing(
+                    index_elements=[vector_manifests.c.scope],
+                )
+            else:
+                statement = update(vector_manifests).where(
+                    vector_manifests.c.scope == scope, vector_manifests.c.revision == prior["revision"],
+                ).values(**values)
+            if connection.scalar(statement.returning(vector_manifests.c.revision)) is None:
+                return False
+            if prior and prior["collection"]:
+                connection.execute(retired_collections.insert().values(
+                    collection=prior["collection"], namespace=namespace, retire_after=time.time() + 900,
+                ))
+            return True
+
+    def due_collections(self, namespace):
+        with self.engine.connect() as connection:
+            return list(connection.scalars(select(retired_collections.c.collection).where(
+                retired_collections.c.namespace == namespace, retired_collections.c.retire_after <= time.time(),
+            ).order_by(retired_collections.c.retire_after).limit(16)))
+
+    def forget_collection(self, collection):
+        with self.engine.begin() as connection:
+            connection.execute(delete(retired_collections).where(retired_collections.c.collection == collection))

@@ -19,7 +19,8 @@ from .models import rerank, synthesize
 from .http import RequestEnvelope
 from .state import StateStore
 from .telemetry import trace_provider
-from .vector_index import DenseIndex
+from .embedding_cache import cache_from_environment
+from .vector_index import index_from_environment
 from .platform_api import register
 from .enterprise.api import register_enterprise
 from .enterprise.traces import TraceStore
@@ -126,7 +127,10 @@ def create_app(config=None):
                 resources.callback(state.telemetry.shutdown)
             state.registry = Registry(read_config())
             resources.callback(lambda: state.registry.current.close())
-            state.index = DenseIndex(os.getenv("RAG_INDEX_PATH", ":memory:"))
+            cache = cache_from_environment()
+            if cache is not None:
+                resources.callback(cache.close)
+            state.index = index_from_environment(state.store, cache)
             resources.callback(state.index.close)
             state.pool = ThreadPoolExecutor(max_workers=8)
             resources.callback(state.pool.shutdown, wait=True, cancel_futures=True)
@@ -179,6 +183,12 @@ def create_app(config=None):
                 state.store.ping()
             except Exception:
                 return JSONResponse({"status": "unavailable", "state": "unavailable"}, status_code=503)
+        probe = getattr(state.index, "ping", None)
+        if probe is not None:
+            try:
+                probe()
+            except Exception:
+                return {"status": "degraded", "vector_index": "unavailable"}
         return {"status": "ready"}
 
     @app.get("/sources")

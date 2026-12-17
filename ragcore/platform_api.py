@@ -53,6 +53,8 @@ def register(app, principal, authorized):
         try:
             request.app.state.index.purge(src)
             return {"status":"cleared"}
+        except Exception:
+            raise HTTPException(502, "Index purge failed") from None
         finally:
             request.app.state.index_lock.release()
 
