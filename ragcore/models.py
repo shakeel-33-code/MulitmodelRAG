@@ -78,6 +78,8 @@ def synthesize(question, hits, sources):
                                 {"role": "system", "content": RESPONSE_AGENT_V1},
                                 {"role": "user", "content": content if len(content)>1 else content[0]["text"]}]})
         answer = result["choices"][0]["message"]["content"]
+        answer = re.sub(r"【(E[0-9]+)】", r"[\1]", answer)
+        answer = re.sub(r"\[Evidence: (E[0-9]+)\]", r"[\1]", answer)
         ids = re.findall(r"\[(E\d+)\]", answer)
         if not ids or not set(ids) <= {h["id"] for h in hits}:
             raise ValueError("invalid citation IDs")

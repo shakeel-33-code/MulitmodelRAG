@@ -2,8 +2,8 @@
 
 Copy .env.example to .env, set a fresh GROQ_API_KEY and RAG_CONFIG, and run
 uvicorn ragcore.app:app --env-file .env --host 127.0.0.1 --port 8000.
-The key is never committed. Model IDs are operator-configurable; default is
-llama-3.3-70b-versatile, a text model. Vision is not enabled by this configuration.
+The key stays in the gitignored `.env`. The example uses `openai/gpt-oss-120b`
+for planning and answer generation. It accepts text input.
 The local FastEmbed provider requires requirements-open-data.txt.
 
 Enable allow_model_egress only for sources explicitly authorized to share schema,
@@ -16,11 +16,13 @@ returns without executing a query. The existing response fallback remains explic
 via generation=extractive and model_fallback diagnostics. Citation validation is
 syntactic, not a proof of factual entailment. A user-selected mode constrains the plan.
 
-Prompts are versioned in ragcore/agents/prompts.py. Tests/test_agents.py exercises
+Prompts are versioned in ragcore/agents/prompts.py. tests/test_agents.py exercises
 the API using a provider double: autonomous planning, response synthesis, validation,
-clarification, and egress. The live test tests/live_groq.py sends a natural-language
-question with no pre-supplied execution plan and independently verifies the returned
-SQL record and generated answer. It intentionally fails without a credential.
+clarification, and egress. The live test sends natural-language questions and checks
+that the generated answers cite the retrieved SQL and document evidence.
+Run `python -m pytest -q -s tests/live_groq.py`
+from the project root. It reads `GROQ_API_KEY` from the environment or local `.env`
+and uses synthetic inventory data. Set `GROQ_TEST_MODEL` to try another Groq model.
 Set a repository Actions secret named GROQ_API_KEY, then manually run the Groq live
 qualification workflow. Do not run with company or private data. A successful smoke
 test is not a 50-question autonomous benchmark.

@@ -83,8 +83,8 @@ def test_model_egress_and_citations(monkeypatch):
     assert models.synthesize("question", hits, {"docs":source})[2] == "model_egress_disabled"
     source.spec = {"allow_model_egress": True}
     monkeypatch.setattr(models, "call_model", lambda *args:
-        {"choices":[{"message":{"content":"unsupported [E99]"}}]})
+        {"choices":[{"message":{"content":"fact [E1], unsupported [Evidence: E99]"}}]})
     assert models.synthesize("question", hits, {"docs":source})[2] == "model_fallback"
     monkeypatch.setattr(models, "call_model", lambda *args:
-        {"choices":[{"message":{"content":"fact [E1]"}}]})
-    assert models.synthesize("question", hits, {"docs":source}) == ("fact [E1]", "generated", None)
+        {"choices":[{"message":{"content":"fact 【E1】, detail [Evidence: E1]"}}]})
+    assert models.synthesize("question", hits, {"docs":source}) == ("fact [E1], detail [E1]", "generated", None)
