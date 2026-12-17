@@ -88,9 +88,29 @@ workspace_records = Table(
 )
 Index("ix_rag_workspace_owner", workspace_records.c.kind, workspace_records.c.tenant,
       workspace_records.c.owner, workspace_records.c.updated_at)
+model_calls = Table(
+    "rag_model_calls", metadata,
+    Column("id", String(32), primary_key=True),
+    Column("request_id", String(32), nullable=False),
+    Column("tenant", String(64), nullable=False),
+    Column("actor", String(128), nullable=False),
+    Column("at", Float, nullable=False, index=True),
+    Column("model", String(128), nullable=False),
+    Column("provider", String(16), nullable=False),
+    Column("kind", String(16), nullable=False),
+    Column("role", String(16), nullable=False),
+    Column("status", String(32), nullable=False),
+    Column("elapsed_ms", Float, nullable=False),
+    Column("input_tokens", Integer),
+    Column("output_tokens", Integer),
+    Column("total_tokens", Integer),
+    Column("cost_usd", Float),
+)
+Index("ix_rag_model_calls_tenant_at", model_calls.c.tenant, model_calls.c.at)
+Index("ix_rag_model_calls_request", model_calls.c.tenant, model_calls.c.request_id)
 MIGRATIONS = (
     (1, (audit, traces, schema_observations)), (2, (vector_manifests, retired_collections)), (3, (ingestion_jobs,)),
-    (4, (workspace_records,)),
+    (4, (workspace_records,)), (5, (model_calls,)),
 )
 
 
@@ -146,10 +166,25 @@ class StateStore:
             if now - self._last_prune >= 3600:
                 connection.execute(delete(audit).where(audit.c.at < now - 30 * 86400))
                 connection.execute(delete(traces).where(traces.c.expires_at < now))
+                connection.execute(delete(model_calls).where(model_calls.c.at < now - 30 * 86400))
                 self._last_prune = now
 
     def recent_audit(self, tenant, limit):
         query = select(audit).where(audit.c.tenant == tenant).order_by(audit.c.at.desc(), audit.c.request_id).limit(limit)
+        with self.engine.connect() as connection:
+            return [dict(row) for row in connection.execute(query).mappings()]
+
+    def record_model_call(self, row):
+        with self.engine.begin() as connection:
+            connection.execute(model_calls.insert().values(**row))
+
+    def recent_model_calls(self, tenant, owner, since, limit, request_id=None):
+        query = select(model_calls).where(model_calls.c.tenant == tenant, model_calls.c.at >= since)
+        if owner is not None:
+            query = query.where(model_calls.c.actor == owner)
+        if request_id is not None:
+            query = query.where(model_calls.c.request_id == request_id)
+        query = query.order_by(model_calls.c.at.desc(), model_calls.c.id).limit(limit)
         with self.engine.connect() as connection:
             return [dict(row) for row in connection.execute(query).mappings()]
 

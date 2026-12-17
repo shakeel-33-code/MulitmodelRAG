@@ -98,3 +98,17 @@ def test_model_transport_failure_uses_local_retrieval(setup, monkeypatch):
     data = response.json()
     assert data["planner"] == "rules_fallback" and data["generation"] == "extractive" and data["partial"]
     assert "Lamp" in data["answer"] and calls == ["RAG_PLANNER_MODEL"]
+
+
+def test_direct_mode_degrades_to_bounded_search_without_reinvoking_provider(setup, monkeypatch):
+    calls = []
+    def unreachable(*args):
+        calls.append(args[1])
+        raise httpx.ConnectError("synthetic outage")
+    monkeypatch.setenv("RAG_AGENT_ENABLED","false")
+    monkeypatch.setattr(models,"call_model",unreachable)
+    with TestClient(create_app(setup)) as c:
+        result = c.post("/v1/chat",headers=AUTH,json={"question":"Find Lamp","mode":"direct"}).json()
+    assert result["generation"] == "extractive" and result["partial"]
+    assert "Lamp" in result["answer"] and len(calls) == 1
+    assert any(d["status"] == "provider_unavailable" for d in result["diagnostics"])

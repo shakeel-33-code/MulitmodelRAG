@@ -32,6 +32,8 @@ from .enterprise.tenant import validate as validate_tenants, may_reload, tenant
 from .enterprise.ops_api import register_ops
 from .runtime import scoped, revision
 from .control_api import register_control
+from .model_usage import configuration, register_usage
+from .runtime import submit_with_policy
 from fastapi.staticfiles import StaticFiles
 
 log = logging.getLogger("ragcore")
@@ -128,6 +130,7 @@ def create_app(config=None):
             state.store = StateStore(state_url) if state_url else None
             if state.store is not None:
                 resources.callback(state.store.close)
+            state.model_prices, state.provider_slots = configuration()
             state.telemetry = trace_provider()
             if state.telemetry is not None:
                 resources.callback(state.telemetry.shutdown)
@@ -246,7 +249,7 @@ def create_app(config=None):
                     continue
                 state.registry.acquire(snap)
                 try:
-                    f = state.pool.submit(snap.sources[name].search, body.question, min(60, body.limit*3))
+                    f = submit_with_policy(state.pool, snap.sources[name].search, body.question, min(60, body.limit*3))
                 except Exception:
                     state.registry.release(snap)
                     state.slots.release()
@@ -337,6 +340,7 @@ def create_app(config=None):
     register_ops(app, principal, authorized)
     register_ingestion(app, principal, authorized)
     register_control(app, principal)
+    register_usage(app, principal)
     return app
 
 

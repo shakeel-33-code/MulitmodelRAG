@@ -153,3 +153,11 @@ See [enterprise extensions](docs/enterprise.md). The `/studio` interface, approv
 ## Optional intelligence and credential-free model tests
 
 See [v0.5 intelligence qualification](docs/intelligence-qualification.md) for visual retrieval, bounded correction, independent review, agentic workflows and Ollama fallback.
+
+### Model usage and release hardening
+
+Open **Observability** to inspect actual provider call outcomes, reported tokens,
+operator-priced cost estimates and an administrator-only synthetic connection
+test. See [runtime usage and scope](docs/workspace.md#live-provider-and-model-usage)
+and [production controls](docs/operations.md#production-hardening-controls).
+Weekly dependency-update proposals are checked by the same release gates.

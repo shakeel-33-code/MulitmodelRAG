@@ -43,3 +43,44 @@ def test_bounded_concurrent_retrieval(tmp_path, monkeypatch):
         assert client.get("/health").status_code == 200
         latencies = sorted(elapsed for _, elapsed in burst)
         print("WORKLOAD_BURST", dict(codes), "p95_ms", round(latencies[37], 2))
+
+
+def test_sustained_tenant_isolation_and_recovery(tmp_path, monkeypatch):
+    """Sustained bounded workload with actual durable traces and independent canaries."""
+    tenant_ids = ["alpha", "beta"]
+    tokens = {tenant: uuid4().hex for tenant in tenant_ids}
+    users, sources = {}, {}
+    for tenant in tenant_ids:
+        root = tmp_path / tenant
+        root.mkdir()
+        (root / "manual.txt").write_text(f"Workload reference requires {tenant} canary only.", encoding="utf-8")
+        env = "RAG_LOAD_" + tenant.upper()
+        monkeypatch.setenv(env, tokens[tenant])
+        users[tenant] = {"token_env":env,"sources":[tenant],"tenant":tenant}
+        sources[tenant] = {"kind":"files","root":str(root),"tenant":tenant}
+    monkeypatch.setenv("RAG_STATE_URL", f"sqlite:///{tmp_path/'load.db'}")
+    for key in ("RAG_LLM_URL","RAG_EMBED_URL","RAG_QDRANT_URL","RAG_REDIS_URL","RAG_AGENT_ENABLED"):
+        monkeypatch.delenv(key, raising=False)
+    with TestClient(create_app({"users":users,"sources":sources})) as client:
+        def query(i):
+            tenant = tenant_ids[i % 2]
+            other = tenant_ids[1 - i % 2]
+            headers = {"Authorization":"Bearer "+tokens[tenant]}
+            start = perf_counter()
+            response = client.post("/v1/chat",headers=headers,json={"question":"workload reference","mode":"hybrid"})
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert not data["partial"] and tenant + " canary" in data["answer"]
+            assert other + " canary" not in data["answer"]
+            assert [h["source"] for h in data["evidence"]] == [tenant]
+            return response.json()["request_id"], (perf_counter()-start)*1000
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            samples = list(pool.map(query, range(120)))
+        assert len({ident for ident,_ in samples}) == 120
+        trace = client.get("/v2/traces/"+samples[0][0],headers={"Authorization":"Bearer "+tokens["alpha"]})
+        assert trace.status_code == 200
+        assert client.get("/v2/traces/"+samples[0][0],headers={"Authorization":"Bearer "+tokens["beta"]}).status_code == 404
+        assert client.get("/ready").json()["status"] == "ready"
+        latencies = sorted(ms for _,ms in samples)
+        print("WORKLOAD_SUSTAINED",len(samples),"p95_ms",round(latencies[113],2))

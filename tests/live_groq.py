@@ -12,7 +12,7 @@ from ragcore.app import create_app
 
 
 @pytest.fixture
-def groq_environment(monkeypatch):
+def groq_environment(monkeypatch, tmp_path):
     local_env = dotenv_values(Path(__file__).resolve().parents[1] / ".env")
     key = os.getenv("GROQ_API_KEY") or local_env.get("GROQ_API_KEY")
     assert key, "GROQ_API_KEY required for live qualification"
@@ -20,6 +20,7 @@ def groq_environment(monkeypatch):
     model = override or os.getenv("RAG_LLM_MODEL") or local_env.get("RAG_LLM_MODEL") or "openai/gpt-oss-120b"
     planner_model = override or os.getenv("RAG_PLANNER_MODEL") or local_env.get("RAG_PLANNER_MODEL") or model
     for name, value in {"GROQ_API_KEY": key, "RAG_INDEX_PATH": ":memory:", "RAG_AGENT_ENABLED": "true",
+                        "RAG_STATE_URL": f"sqlite:///{tmp_path / 'live-state.db'}",
                         "RAG_LLM_URL": "https://api.groq.com/openai/v1/chat/completions",
                         "RAG_LLM_MODEL": model, "RAG_PLANNER_MODEL": planner_model}.items():
         monkeypatch.setenv(name, value)
@@ -76,6 +77,11 @@ def test_live_groq_natural_language(tmp_path, monkeypatch, groq_environment):
         assert document["evidence"][0]["ref"].startswith("handbook.txt"), document
         answer = document["answer"]
         assert "30" in answer and "receipt" in answer.lower() and "[E1]" in answer, document
+        report = client.get("/v3/model-usage", headers=auth).json()
+        assert report["summary"]["calls"] >= 4
+        assert report["summary"]["successful_calls"] == report["summary"]["calls"]
+        assert report["summary"]["total_tokens"] > 0
+        assert all(call["provider"] == "groq" for call in report["calls"])
         print("GROQ_LIVE_PASS", round(time.perf_counter() - start, 3), "seconds")
 
 

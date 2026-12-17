@@ -131,6 +131,12 @@ def register_enterprise(app,principal,authorized,snapshot_factory,mutable_config
         except Exception:
             raise HTTPException(503,"Trace storage unavailable") from None
         if result is None: raise HTTPException(404,"Trace unavailable")
+        if request.app.state.store is not None:
+            try:
+                result["model_calls"] = request.app.state.store.recent_model_calls(
+                    request.state.tenant, request.state.actor, 0, 100, ident)
+            except Exception:
+                result["model_calls"] = None
         return result
 
     @app.post("/v2/agent")

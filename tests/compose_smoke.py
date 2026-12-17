@@ -33,6 +33,15 @@ def main():
     assert readiness == {"status": "ready"}, readiness
     answer = request("/v1/chat", {"question": "What is the returns policy?", "sources": ["docs"]})
     assert "30 days" in answer["answer"] and not answer["partial"], answer
+    evidence = [{key: hit[key] for key in ("id", "source", "ref", "text")} for hit in answer["evidence"]]
+    verified = request("/v2/verify/evidence", {"request_id": answer["request_id"],
+                                               "answer": answer["answer"], "evidence": evidence})
+    assert verified["verified"], verified
+    direct = request("/v1/chat", {"question":"Find Lamp", "mode":"direct", "sources":["inventory"],
+                "direct":{"inventory":{"table":"products","columns":["name","price"],
+                                        "filters":[{"column":"name","op":"eq","value":"Lamp"}]}}})
+    assert direct["records"][0]["rows"] == [{"name":"Lamp","price":40}] and not direct["partial"], direct
+    assert request("/v3/model-usage")["scope"] == "tenant"
     job = request("/v2/ingestion/docs", {}, {"Idempotency-Key": f"release-{uuid4().hex}"})
     deadline = monotonic() + 180
     while monotonic() < deadline:

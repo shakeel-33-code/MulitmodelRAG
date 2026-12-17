@@ -48,6 +48,8 @@ def relevance(expected, ranked):
     dcg = sum(1 / log2(rank + 1) for rank in positions)
     ideal = sum(1 / log2(rank + 1) for rank in range(1, min(K, len(expected)) + 1))
     return {"recall_at_5": len(positions) / len(expected), "precision_at_5": len(positions) / K,
+            "precision_ceiling_at_5": min(K, len(expected)) / K,
+            "precision_returned": len(positions) / len(addresses) if addresses else 0,
             "reciprocal_rank": 1 / positions[0] if positions else 0, "ndcg_at_5": dcg / ideal}
 
 
@@ -62,7 +64,7 @@ def report(cases):
         if not times:
             summary[mode] = {"questions": 0, "passed": 0}
             continue
-        measures = ["recall_at_5", "precision_at_5", "reciprocal_rank", "ndcg_at_5", "answer_correct", "evidence_valid"]
+        measures = ["recall_at_5", "precision_at_5", "precision_ceiling_at_5", "precision_returned", "reciprocal_rank", "ndcg_at_5", "answer_correct", "evidence_valid"]
         summary[mode] = {"questions": len(results), "passed": sum(row["passed"] for row in results),
                          "p50_ms": round(median(times), 2), "p95_ms": round(times[(95 * len(times) - 1) // 100], 2),
                          **{key: round(mean(row.get(key, 0) for row in results), 4) for key in measures}}

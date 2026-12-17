@@ -69,3 +69,29 @@ The critical browser suite covers authenticated retrieval, verification, traces,
 prompt saves and restoration, connectors, analytics, evaluation and navigation.
 The backend control tests cover denied edits, stale revisions, tenant scope, restart
 persistence, protected instructions, worker-context propagation and generation disable.
+
+## Live provider and model usage
+
+Observability includes an administrator-only **Test model connection** action.
+It sends a fixed synthetic prompt to the operator-configured provider and reports
+whether a nonempty response was received. This does not assert retrieval quality.
+Provider failures are sanitized and never disclose response bodies or credentials.
+
+The **Model usage & cost** panel shows a selected time window and the latest 500
+calls, including provider outcome, per-model latency, reported token counts and
+estimated USD cost. It explicitly labels a truncated sample and unknown pricing.
+Tenant admins see tenant metadata; members see only their own calls. Retrieval
+traces include recent model call records for the trace owner. The separate
+authenticated `GET /v3/model-usage` endpoint supports 1–720 hours, 1–1000 calls and
+an optional request ID filter. Storage requires `RAG_STATE_URL`.
+
+The accounting records provider calls made during authenticated HTTP handling,
+including retrieval executor tasks. Background worker-only embedding calls,
+cached embedding hits, CLIP and local reranker operations are not billed or
+counted here. FastEmbed calls are recorded without invented token counts. The
+dashboard estimates only calls whose usage and operator-configured rates are
+known. Provider retries outside the application, discounts, cached token rates
+and billing adjustments are not modeled. An independent provider invoice remains
+authoritative. Metadata is retained for 30 days, with the existing audit pruning
+mechanism. No prompts, completions, source contents, credentials or provider URLs
+are stored in model usage records.

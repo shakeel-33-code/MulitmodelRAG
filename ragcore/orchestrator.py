@@ -1,4 +1,5 @@
 """Mode execution and rank fusion across independent retrieval engines."""
+import httpx
 from .connectors import evidence, serialized
 from .models import synthesize
 from .planner import select_mode, plan_source
@@ -59,7 +60,7 @@ def fuse(groups, limit, *, diversify=False):
         selected = [key for key in ranked if key in selected_set]
     return [dict(found[key][1], fusion_score=found[key][0]) for key in selected]
 
-def run_source(body, mode, source, index, clip=None):
+def run_source(body, mode, source, index, clip=None, allow_planning=True):
     groups, diagnostics, analytics, records = [], [], [], []
     caps=set(source.describe().get("capabilities",[]))
     if mode == "image" and clip is not None and source.spec.get("allow_visual_index") and hasattr(index, "visual_status"):
@@ -73,8 +74,11 @@ def run_source(body, mode, source, index, clip=None):
     trend_plan=body.trend.get(source.name)
     if mode in {"direct","hybrid"}:
         try:
-            if direct_plan is None and mode=="direct" and "search" in caps:
-                direct_plan=plan_source(body.question,source,"direct")
+            if allow_planning and direct_plan is None and mode=="direct" and "search" in caps:
+                try:
+                    direct_plan=plan_source(body.question,source,"direct")
+                except (httpx.RequestError, httpx.HTTPStatusError):
+                    diagnostics.append({"engine":"direct","status":"provider_unavailable"})
             if direct_plan is not None:
                 h,r=direct_hits(source,direct_plan)
                 groups.append(h)
@@ -90,8 +94,11 @@ def run_source(body, mode, source, index, clip=None):
             diagnostics.append({"engine":"direct","status":"failed"})
     if mode in {"trend","hybrid"} and (trend_plan is not None or mode=="trend"):
         try:
-            if trend_plan is None and "aggregate" in caps:
-                trend_plan=plan_source(body.question,source,"trend")
+            if allow_planning and trend_plan is None and "aggregate" in caps:
+                try:
+                    trend_plan=plan_source(body.question,source,"trend")
+                except (httpx.RequestError, httpx.HTTPStatusError):
+                    diagnostics.append({"engine":"trend","status":"provider_unavailable"})
             if trend_plan is None:
                 diagnostics.append({"engine":"trend","status":"plan_required_or_unsupported"})
             else:
@@ -138,6 +145,7 @@ def respond(body, mode, results, sources, reranker=None, generate=True):
             diagnostics.append({"engine": "reranker", "status": "local_model_unavailable"})
     for i,h in enumerate(hits,1):
         h["id"]=f"E{i}"
+    generate = generate and not any(d["status"] == "provider_unavailable" for d in diagnostics)
     answer, generation, warning=synthesize(body.question,hits,sources,generate=generate)
     if warning:
         diagnostics.append({"engine":"generation","status":warning})
